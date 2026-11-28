@@ -1,41 +1,38 @@
-# 🎮 CHECKPOINT Y GUÍA SIMPLE: `Doom1-TAS-IA` EN GOOGLE COLAB (CON VISUALES)
+# 🎮 ESTACIÓN MATA-DSDA // GUÍA DEFINITIVA & CHECKPOINT
 
-> **Para Hans y para Gemini Web:** Este archivo resume el estado exacto del repositorio `Doom1-TAS-IA` y cómo ejecutarlo en Google Colab sin compilar C/Emscripten desde cero.
-
----
-
-## 1. ¿Qué quedó listo y arreglado hoy?
-- **`wasm/chocolate-doom.{js,wasm}`** ya viene precompilado y empaquetado dentro del repo.
-- **`doom_wasm_loader.mjs`** resuelve automáticamente `build/src/chocolate-doom.js` (local) o `wasm/chocolate-doom.js` (Colab).
-- **`tas_host.mjs` y `scripts/generate_tas_gif.mjs`** ya usan `doom_wasm_loader.mjs` (antes fallaban en Colab por apuntar solo a `build/src/`).
-- **`scripts/generate_tas_gif.mjs`** ahora acepta flags CLI:
-  ```bash
-  node scripts/generate_tas_gif.mjs --iwad ./assets/doom1.wad --lmp ./assets/episode1_tas_ani.lmp --out-gif ./colab_out/gameplay.gif --out-radar ./colab_out/radar.gif --episode 1 --map 1
-  ```
-- **`colab/Doom_TAS_IA_Cloud_Trainer.ipynb`** quedó refactorizado en 6 celdas:
-  1. Instala **Node.js 20** y clona/actualiza el repo.
-  2. Selector **`TARGET_PRESET`** (`DOOM1_E1M1` o `DOOM2_MAP01`) + descarga automática de **Freedoom BSD** (o montaje opcional de Drive con `doom1.wad` / `doom2.wad`).
-  3. Corre el motor **WASM**, extrae waypoints **BFS** (`WADNavigator`), guarda `.lmp` + `telemetry.json` y genera **`gameplay.gif` (320x200 real) + `radar.gif`**.
-  4. Muestra en pantalla los **2 gráficos Matplotlib** (Velocidad por TIC y Radar XY con waypoints) + los **2 GIFs animados lado a lado**.
-  5. Celda opcional para correr **`beam_search_tas.mjs`**.
-  6. Descarga de `.lmp` y `.gif`.
+> **Para Hans y para Gemini Web:** Este documento explica cómo opera la estación de trabajo **Doom1-TAS-IA (Mata-DSDA)** en Google Colab con el nuevo **Reproductor Visual Interactivo (HTML5 Canvas + Telemetría TIC a TIC)** y el motor de optimización Beam Search.
 
 ---
 
-## 2. Cómo probarlo en 3 pasos (sin perderte en 5 días más)
-### Opción A: Colab Web (con visuales completas)
-1. Sube tus cambios a GitHub (`git add -A && git commit -m "chore: colab studio visuals" && git push`) **o** abre directo el `.ipynb` en Colab:
+## 1. 🌟 Novedades del Cuaderno Refactorizado
+El cuaderno `colab/Doom_TAS_IA_Cloud_Trainer.ipynb` fue completamente elevado de categoría:
+- **Reproductor HTML5 Canvas Integrado (Celda 4):**
+  - No depende de imágenes estáticas ni GIFs ciegos.
+  - Dibuja el mapa topológico, los waypoints BFS de `WADNavigator`, el rastro del marine y su vector de mirada angular.
+  - **Controles tácticos:** Play/Pause, Step TIC a TIC (inspección milimétrica de inputs), Reset, barra de desplazamiento temporal (scrubber) y selector de velocidad (0.5x, 1x, 2x, 4x).
+  - **Telemetría viva:** Muestra en pantalla el TIC actual, tiempo en segundos, velocidad instantánea, pico máximo, ángulo y estado de botones inyectados (`forwardmove`, `sidemove`, `USE`).
+- **Soporte Nativo E1M1 & MAP01 (Celda 2):**
+  - Permite alternar entre Doom 1 (`E1M1: Hangar`) y Doom 2 (`MAP01: Entryway`).
+  - Provisión desatendida con Freedoom 0.13.0 BSD (o montaje opcional de Google Drive con tus WADs originales).
+- **Beam Search Optimizer Activado (Celda 5):**
+  - Ejecuta la exploración en haz de caminos directamente en la nube (`beam_search_tas.mjs`), calculando las mejores ramas de velocidad y técnicas como Strafe-50 (SR50).
+- **Descarga Directa (Celda 6):**
+  - Entrega los archivos `.lmp` verificados para reproducirlos en `chocolate-doom` o `dsda-doom`.
+
+---
+
+## 2. 🚀 Cómo Ejecutar la Estación en Google Colab
+1. Sube los cambios al repositorio remoto:
+   ```bash
+   git add -A && git commit -m "feat(colab): reproductor visual interactivo html5 canvas y telemetria tic a tic" && git push
+   ```
+2. Abre el cuaderno directamente en Colab:
    `https://colab.research.google.com/github/blackmetalhans/Doom1-TAS-IA/blob/master/colab/Doom_TAS_IA_Cloud_Trainer.ipynb`
-2. Dale a **Entorno de ejecución -> Ejecutar todas** (o celda por celda del 1 al 4).
-3. En la Celda 2 puedes cambiar `TARGET_PRESET` entre `DOOM1_E1M1` y `DOOM2_MAP01`. Si quieres probar tu `doom1.wad` original de id Software, activa `USE_GOOGLE_DRIVE = True` y ponlo en `MyDrive/DOOM_IWADS/doom1.wad`.
-
-### Opción B: Colab CLI desde PowerShell local
-```powershell
-cd C:\Users\Numpay\Desktop\Codes\Doom1-TAS-IA
-colab run colab/run_colab_cli.py
-```
+3. Dale a **Entorno de ejecución -> Ejecutar todas** (Runtime -> Run all).
+4. En la **Celda 4**, interactúa con el reproductor: dale a **Play**, ajusta la velocidad o avanza **TIC a TIC** con **Step** para ver cómo la IA ejecuta cada micro-maniobra.
 
 ---
 
-## 3. Prompt listo para pegarle a Gemini Web si retomas en 5 días
-> *"Estoy retomando el proyecto `https://github.com/blackmetalhans/Doom1-TAS-IA`. Lee `colab/GUIA_COLAB_CHECKPOINT.md` y `colab/Doom_TAS_IA_Cloud_Trainer.ipynb`. El motor WASM ya está en `wasm/chocolate-doom.{js,wasm}` y se carga vía `doom_wasm_loader.mjs`. Ayúdame a extender el entrenamiento `E1M1` en `beam_search_tas.mjs` / `train_neat.mjs` usando `WADNavigator` para lograr completar el mapa hasta el Exit Switch."*
+## 3. 💬 Prompt de Reanudación para Gemini Web
+Si retomas la sesión en Gemini Web más adelante, pégale este texto tal cual:
+> *"Estoy retomando el proyecto https://github.com/blackmetalhans/Doom1-TAS-IA. Abre colab/Doom_TAS_IA_Cloud_Trainer.ipynb. El repositorio ya cuenta con Chocolate Doom WASM empaquetado, WADNavigator para extracción BFS de waypoints, optimizador Beam Search ('Mata-DSDA') y un Reproductor Visual Interactivo en HTML5 Canvas con telemetría TIC a TIC integrado en la Celda 4. Ayúdame a afinar los waypoints de E1M1 en beam_search_tas.mjs para recortar más tics a la ruta hasta el switch de salida."*
