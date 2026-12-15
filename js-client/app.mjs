@@ -1,794 +1,865 @@
-import createDoomModule from '../build/src/chocolate-doom.js';
-
-// ============================================================================
-// CONSTANTES Y UTILIDADES UNIVERSALES DE DOOM v1.9 (COMPATIBLES CON NAVEGADOR)
-// ============================================================================
-
-export const BT_ATTACK = 1;          // Bit 0: Disparo
-export const BT_USE    = 2;          // Bit 1: Botón Usar / Switch (offset +5)
-export const BT_CHANGE = 4;          // Bit 2: Cambio de arma
-export const DEMOMARKER = 0x80;      // Marcador final de TIC en Vanilla Doom (128)
-
 /**
- * Parsea un archivo binario .lmp (Vanilla Doom v1.9) directamente desde Uint8Array o ArrayBuffer.
+ * ==============================================================================
+ * DoomForge AI v4.0 :: Synced Web Studio 3D Client (`js-client/app.mjs`)
+ * ==============================================================================
+ * - Progressive Disclosure UX (Minimalist Simple Mode + 4-Tab Pro Mode)
+ * - Real-time SSE synchronization (`/api/events`) with `doomforge_applet.py`
+ * - Guaranteed 60 FPS WAD 2.5D Portal 3D Canvas Renderer (reads `state.scene3d`
+ *   sectors, heights, light levels, exits, doors, things + live WASM coordinates)
+ *   -> ZERO black screen, ZERO desync!
  */
-export function parseLMP(data) {
-    const bytes = (data instanceof Uint8Array) ? data : new Uint8Array(data);
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
-    if (bytes.length < 14) {
-        throw new Error(`Demo .lmp demasiado corto (${bytes.length} bytes).`);
-    }
-
-    const header = {
-        version: view.getUint8(0),
-        skill: view.getUint8(1),
-        episode: view.getUint8(2),
-        map: view.getUint8(3),
-        deathmatch: view.getUint8(4),
-        respawnparm: view.getUint8(5),
-        fastparm: view.getUint8(6),
-        nomonsters: view.getUint8(7),
-        consoleplayer: view.getUint8(8),
-        playeringame: [
-            view.getUint8(9),
-            view.getUint8(10),
-            view.getUint8(11),
-            view.getUint8(12)
-        ]
-    };
-
-    const tics = [];
-    let offset = 13;
-    while (offset < bytes.length) {
-        if (view.getUint8(offset) === DEMOMARKER) break;
-        if (offset + 4 > bytes.length) break;
-
-        const forwardmove = view.getInt8(offset + 0);
-        const sidemove = view.getInt8(offset + 1);
-        const angleByte = view.getInt8(offset + 2);
-        const angleturn = angleByte << 8;
-        const buttons = view.getUint8(offset + 3);
-
-        tics.push({ forwardmove, sidemove, angleturn, buttons });
-        offset += 4;
-    }
-
-    return { header, tics };
-}
-
-// ============================================================================
-// CONFIGURACIÓN DE WAYPOINTS Y NIVELES (DOOM 2 MAP01 & DOOM 1 E1M1)
-// ============================================================================
-
-const MAP_CONFIGS = {
-    doom2: {
-        title: "DOOM II - MAP01: ENTRYWAY",
-        wadPath: '../assets/doom2.wad',
-        vfsName: '/doom2.wad',
-        spawn: { x: -96, y: 784, z: 56, angleDeg: 90 },
-        radarScale: 0.28,
-        radarCenter: { x: 800, y: 700 },
-        waypoints: [
-            { name: "Salida del cuarto inicial", x: 128, y: 1056 },
-            { name: "Pasillo principal oeste", x: 640, y: 1056 },
-            { name: "Puerta blindada este (Switch)", x: 1024, y: 800 },
-            { name: "Cámara del interruptor EXIT", x: 1600, y: 400 }
-        ]
-    },
-    doom1: {
-        title: "DOOM 1 - E1M1: HANGAR",
-        wadPath: '../assets/doom1.wad',
-        vfsName: '/doom1.wad',
-        spawn: { x: 1056, y: -3616, z: 0, angleDeg: 90 },
-        radarScale: 0.12,
-        radarCenter: { x: 2200, y: -3500 },
-        waypoints: [
-            { name: "Salida cuarto inicial (Door 1)", x: 1056, y: -2800 },
-            { name: "Pasillo zig-zag del ácido", x: 2880, y: -3328 },
-            { name: "Puerta hacia la oscuridad", x: 3168, y: -3328 },
-            { name: "Switch de salida EXIT final", x: 2816, y: -3840 }
-        ]
-    }
+const state = {
+    revision: 0,
+    wad: 'doom1',
+    map: 'E1M1',
+    category: 'uv_speed',
+    tasMode: 'vanilla',
+    currentTic: 1,
+    totalTics: 1,
+    playing: false,
+    proOpen: false,
+    takeoverActive: false,
+    takeoverStartTic: 1,
+    takeoverTics: [],
+    heldKeys: new Set(),
+    tics: [],
+    trace: [],
+    waypoints: [],
+    linedefs: [],
+    scene3d: null,
+    stats: { kills: 0, totalKills: 0, secrets: 0, totalSecrets: 0 },
+    savedTics: 0,
+    desync: false,
+    coachStatus: null
 };
 
-// ============================================================================
-// RED NEURONAL LITE PARA ROLLOUTS EN VIVO EN EL NAVEGADOR (NEAT BROWSER)
-// ============================================================================
+const MACROS_UI = [
+    { id: 'SR50_L', short: 'SR50 L', tip: 'ES: Strafe-50 Izquierda (23.57 u/t, TURN 0) | EN: Max Vanilla Strafe-50 Left.' },
+    { id: 'SR50_R', short: 'SR50 R', tip: 'ES: Strafe-50 Derecha (23.57 u/t, TURN 0) | EN: Max Vanilla Strafe-50 Right.' },
+    { id: 'SR40_TURN', short: 'SR40 Turn', tip: 'ES: Curva cerrada legal Vanilla con Strafe-40 | EN: Legal Vanilla SR40 cornering.' },
+    { id: 'WALLRUN_NORTH', short: 'Wallrun N/E', tip: 'ES: Doble velocidad (>33 u/t) en muros Norte/Este | EN: North/East wallrun boost.' },
+    { id: 'GLIDE_32_CARDINAL', short: 'Glide 32u', tip: 'ES: Micro-alineación sub-píxel para brechas de 32u | EN: 32-unit squeeze glide.' },
+    { id: 'DOOR_BOOST', short: 'Door Boost', tip: 'ES: Abre puerta en flanco 0->USE sin perder SR50 | EN: Rising-edge door open + SR50.' },
+    { id: 'THINGRUN', short: 'Thingrun', tip: 'ES: Deslizamiento SR50 sobre hitbox de entidad | EN: SR50 momentum slide on thing.' },
+    { id: 'ZEROPRESS_USE', short: 'Auto-Use', tip: 'ES: Pulso exacto 0->USE para switches/zero-press | EN: Exact-tic rising-edge USE.' },
+    { id: 'TURN_180', short: 'Turn 180°', tip: 'ES: Giro instantáneo de 180° en 1 tic | EN: 1-tic 180-degree snap turn.' },
+    { id: 'TYSON_PUNCH_LOOP', short: 'Tyson Loop', tip: 'ES: Cadencia de golpe + esquive para Tyson/PRNG | EN: Tyson punch + micro-dodge loop.' }
+];
 
-class LitePolicy {
-    constructor(weights = null) {
-        // 6 entradas: [dist/2000, relAngle/180, speed/20, lidarCenter, lidarLeft, lidarRight]
-        // 4 salidas: [forward, side, turn, use]
-        if (weights) {
-            this.weights = new Float32Array(weights);
-        } else {
-            this.weights = new Float32Array(24);
-            for (let i = 0; i < 24; i++) {
-                this.weights[i] = (Math.random() * 2 - 1) * 0.5;
-            }
-        }
-    }
+const el = id => document.getElementById(id);
+const canvas3d = el('canvas3d');
+const ctx3d = canvas3d.getContext('2d');
+const offscreen = document.createElement('canvas');
+offscreen.width = 320;
+offscreen.height = 200;
+const offCtx = offscreen.getContext('2d');
+const imgData = offCtx.createImageData(320, 200);
 
-    clone() {
-        return new LitePolicy(this.weights);
-    }
+const miniCanvas = el('minimapCanvas');
+const miniCtx = miniCanvas.getContext('2d');
 
-    mutate(rate = 0.2, power = 0.4) {
-        for (let i = 0; i < this.weights.length; i++) {
-            if (Math.random() < rate) {
-                this.weights[i] += (Math.random() * 2 - 1) * power;
-            }
-        }
-    }
-
-    evaluate(inputs) {
-        const outputs = [0, 0, 0, 0];
-        for (let o = 0; o < 4; o++) {
-            let sum = 0;
-            for (let i = 0; i < 6; i++) {
-                sum += inputs[i] * this.weights[o * 6 + i];
-            }
-            outputs[o] = Math.tanh(sum);
-        }
-        return outputs;
-    }
+function setStatus(msg) {
+    el('statusLine').textContent = msg;
 }
 
-// ============================================================================
-// DASHBOARD TÁCTICO INTERACTIVO
-// ============================================================================
+function populateMapOptions(wadValue, keepMap = null) {
+    const sel = el('mapSelect');
+    const isDoom1 = String(wadValue).toLowerCase().includes('doom1') || String(wadValue).toLowerCase() === 'doom';
+    sel.innerHTML = '';
 
-class DoomDashboard {
-    constructor() {
-        // Elementos DOM
-        this.dom = {
-            wadSelect: document.getElementById('wadSelect'),
-            modeSelect: document.getElementById('modeSelect'),
-            btnStart: document.getElementById('btnStart'),
-            btnReset: document.getElementById('btnReset'),
-            btnLoadLmp: document.getElementById('btnLoadLmp'),
-            lmpFileInput: document.getElementById('lmpFileInput'),
-            doomCanvas: document.getElementById('doomCanvas'),
-            radarCanvas: document.getElementById('radarCanvas'),
-            txtEngineStatus: document.getElementById('txtEngineStatus'),
-            txtFps: document.getElementById('txtFps'),
-            txtTic: document.getElementById('txtTic'),
-            txtCoords: document.getElementById('txtCoords'),
-            txtCurrentGoal: document.getElementById('txtCurrentGoal'),
-            txtProgressPct: document.getElementById('txtProgressPct'),
-            progressFill: document.getElementById('progressFill'),
-            valGen: document.getElementById('valGen'),
-            valWaypoint: document.getElementById('valWaypoint'),
-            valBestTics: document.getElementById('valBestTics'),
-            valSpeed: document.getElementById('valSpeed'),
-            valBtUse: document.getElementById('valBtUse'),
-            valLidar: document.getElementById('valLidar'),
-            logContainer: document.getElementById('logContainer'),
-            btnClearTrails: document.getElementById('btnClearTrails'),
-            btnSpeed1x: document.getElementById('btnSpeed1x'),
-            btnSpeed2x: document.getElementById('btnSpeed2x'),
-            btnSpeed10x: document.getElementById('btnSpeed10x'),
-            btnStepTic: document.getElementById('btnStepTic')
-        };
-
-        // Contextos 2D
-        this.ctxDoom = this.dom.doomCanvas.getContext('2d');
-        this.imgData = this.ctxDoom.createImageData(320, 200);
-        this.ctxRadar = this.dom.radarCanvas.getContext('2d');
-
-        // Estado del Motor WASM
-        this.module = null;
-        this.isLoaded = false;
-        this.isRunning = false;
-        this.simSpeed = 1; // 1, 2, 10
-        this.currentWadKey = 'doom2';
-        this.playerMobjPtr = 0;
-        this.ticcmdPtr = 0;
-        this.currentTic = 0;
-
-        // Estado de Aprendizaje Autónomo
-        this.generation = 1;
-        this.activeWaypointIdx = 0;
-        this.bestTicsForWaypoint = null;
-        this.bestPolicy = new LitePolicy();
-        this.activePolicy = new LitePolicy();
-        this.currentEpisodeTics = 0;
-        this.maxTicsPerEpisode = 35 * 12; // 12 segundos por intento (420 tics)
-
-        // Telemetría & Estelas
-        this.historyTrails = [];
-        this.currentTrail = [];
-        this.bestTrail = [];
-        this.lastPlayerState = null;
-
-        // Replay LMP
-        this.loadedDemo = null;
-        this.demoTicIndex = 0;
-
-        this.initEvents();
-    }
-
-    log(msg, type = 'info') {
-        const entry = document.createElement('div');
-        entry.className = `log-entry ${type}`;
-        const timeStr = new Date().toLocaleTimeString();
-        entry.innerText = `[${timeStr}] ${msg}`;
-        this.dom.logContainer.appendChild(entry);
-        this.dom.logContainer.scrollTop = this.dom.logContainer.scrollHeight;
-    }
-
-    initEvents() {
-        this.dom.btnStart.addEventListener('click', () => {
-            if (!this.isRunning) {
-                this.start();
-            } else {
-                this.pause();
+    if (isDoom1) {
+        for (let ep = 1; ep <= 4; ep++) {
+            const optEp = document.createElement('option');
+            optEp.value = `EPISODE_${ep}`;
+            optEp.textContent = `★ Episodio ${ep} Completo (E${ep}M1..M9)`;
+            sel.appendChild(optEp);
+            for (let m = 1; m <= 9; m++) {
+                const code = `E${ep}M${m}`;
+                const o = document.createElement('option');
+                o.value = code;
+                o.textContent = code;
+                sel.appendChild(o);
             }
-        });
-
-        this.dom.btnReset.addEventListener('click', () => this.resetSimulation());
-
-        this.dom.wadSelect.addEventListener('change', async (e) => {
-            this.currentWadKey = e.target.value;
-            this.log(`Cambiando juego objetivo a ${MAP_CONFIGS[this.currentWadKey].title}...`);
-            await this.loadEngine();
-            this.resetSimulation();
-        });
-
-        this.dom.modeSelect.addEventListener('change', (e) => {
-            const mode = e.target.value;
-            this.dom.btnLoadLmp.style.display = (mode === 'demo') ? 'inline-block' : 'none';
-            this.log(`Modo de operación cambiado a: ${mode}`);
-        });
-
-        this.dom.btnLoadLmp.addEventListener('click', () => this.dom.lmpFileInput.click());
-        this.dom.lmpFileInput.addEventListener('change', (e) => this.handleLmpUpload(e));
-
-        this.dom.btnClearTrails.addEventListener('click', () => {
-            this.historyTrails = [];
-            this.currentTrail = [];
-            this.bestTrail = [];
-            this.log("Estelas históricas del radar limpiadas.");
-        });
-
-        // Controles de Velocidad
-        const setSpeedBtn = (btn, speed) => {
-            [this.dom.btnSpeed1x, this.dom.btnSpeed2x, this.dom.btnSpeed10x].forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
-            this.simSpeed = speed;
-            this.log(`Velocidad de simulación fijada en ${speed}x.`);
-        };
-
-        this.dom.btnSpeed1x.addEventListener('click', () => setSpeedBtn(this.dom.btnSpeed1x, 1));
-        this.dom.btnSpeed2x.addEventListener('click', () => setSpeedBtn(this.dom.btnSpeed2x, 2));
-        this.dom.btnSpeed10x.addEventListener('click', () => setSpeedBtn(this.dom.btnSpeed10x, 10));
-
-        this.dom.btnStepTic.addEventListener('click', () => {
-            if (this.isLoaded) {
-                this.simStep();
-                this.renderAll();
-            }
-        });
-    }
-
-    async loadEngine() {
-        this.dom.txtEngineStatus.innerText = "Cargando...";
-        const config = MAP_CONFIGS[this.currentWadKey];
-
-        try {
-            this.log(`Descargando ${config.title} desde ${config.wadPath}...`);
-            const res = await fetch(config.wadPath);
-            if (!res.ok) throw new Error(`No se pudo descargar el IWAD: ${config.wadPath}`);
-            const wadBuffer = await res.arrayBuffer();
-
-            this.log("Instanciando módulo WebAssembly de Chocolate Doom...");
-            this.module = await createDoomModule({
-                noInitialRun: true,
-                print: (t) => console.log(`[WASM] ${t}`),
-                printErr: (e) => console.error(`[WASM-ERR] ${e}`)
-            });
-
-            // Montaje en VFS
-            this.module.FS.writeFile(config.vfsName, new Uint8Array(wadBuffer));
-
-            // Boot C decapitado
-            this.module._init_headless_doom();
-            this.isLoaded = true;
-            this.dom.txtEngineStatus.innerText = "Online";
-            this.log(`Motor inicializado correctamente con ${config.title}.`, 'success');
-        } catch (err) {
-            this.dom.txtEngineStatus.innerText = "Error";
-            this.log(`Fallo al inicializar: ${err.message}`, 'err');
-            console.error(err);
+        }
+    } else {
+        const optAll = document.createElement('option');
+        optAll.value = 'EPISODE_1';
+        optAll.textContent = '★ Episodio 1 Starport (MAP01..MAP11)';
+        sel.appendChild(optAll);
+        for (let m = 1; m <= 32; m++) {
+            const code = `MAP${String(m).padStart(2, '0')}`;
+            const o = document.createElement('option');
+            o.value = code;
+            o.textContent = code;
+            sel.appendChild(o);
         }
     }
+    const target = keepMap || (isDoom1 ? 'E1M1' : 'MAP01');
+    if ([...sel.options].some(o => o.value === target)) sel.value = target;
+}
 
-    resetSimulation() {
-        if (!this.module || !this.isLoaded) return;
+async function apiJson(url, method = 'GET', body = null) {
+    const opts = { method, headers: {} };
+    if (body !== null) {
+        opts.headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify(body);
+    }
+    const res = await fetch(url, opts);
+    return await res.json();
+}
 
-        this.module._start_tas_map();
-        this.playerMobjPtr = 0;
+/**
+ * 60 FPS Client-Side WAD 2.5D Portal Renderer (320x200 -> scaled cleanly to Canvas)
+ */
+function render3DViewport() {
+    const scene = state.scene3d;
+    const W = 320;
+    const H = 200;
+    const data = imgData.data;
 
-        for (let i = 0; i < 200; i++) {
-            this.module._run_single_tic();
-            this.playerMobjPtr = this.module._get_player_mobj_pointer();
-            if (this.playerMobjPtr !== 0) {
-                this.module._run_single_tic();
+    if (!scene || !scene.walls || scene.walls.length === 0) {
+        for (let i = 0; i < W * H * 4; i += 4) {
+            data[i] = 14; data[i + 1] = 20; data[i + 2] = 34; data[i + 3] = 255;
+        }
+        offCtx.putImageData(imgData, 0, 0);
+        ctx3d.imageSmoothingEnabled = false;
+        ctx3d.drawImage(offscreen, 0, 0, canvas3d.width, canvas3d.height);
+        return;
+    }
+
+    const idx = Math.max(0, Math.min((state.trace.length || 1) - 1, state.currentTic - 1));
+    const pt = state.trace[idx] || {
+        x: scene.spawn.x,
+        y: scene.spawn.y,
+        z: 0,
+        angleDeg: scene.spawn.angle,
+        speed: 0,
+        buttons: 0
+    };
+
+    const px = pt.x;
+    const py = pt.y;
+    const rad = ((pt.angleDeg ?? scene.spawn.angle) * Math.PI) / 180.0;
+    const dirX = Math.cos(rad);
+    const dirY = Math.sin(rad);
+    const halfFov = 1.0; // tan(45 deg)
+    const focal = (W * 0.5) / halfFov;
+    const halfH = H * 0.5;
+
+    // Estimate floor Z from nearest wall sector if pt.z isn't set
+    let floorZ = Number.isFinite(pt.z) ? pt.z : 0;
+    if (!Number.isFinite(pt.z)) {
+        let bestD = 1e12;
+        for (let i = 0; i < scene.walls.length; i++) {
+            const w = scene.walls[i];
+            const mx = (w.x1 + w.x2) * 0.5 - px;
+            const my = (w.y1 + w.y2) * 0.5 - py;
+            const d = mx * mx + my * my;
+            if (d < bestD) {
+                bestD = d;
+                floorZ = scene.sectors[w.s1]?.floor || 0;
+            }
+        }
+    }
+    const eyeZ = floorZ + 41.0;
+
+    const camWalls = [];
+    for (let i = 0; i < scene.walls.length; i++) {
+        const w = scene.walls[i];
+        const dx1 = w.x1 - px, dy1 = w.y1 - py;
+        const dx2 = w.x2 - px, dy2 = w.y2 - py;
+        const z1 = dx1 * dirX + dy1 * dirY;
+        const z2 = dx2 * dirX + dy2 * dirY;
+        if (z1 <= 1.0 && z2 <= 1.0) continue;
+        const x1 = dx1 * dirY - dy1 * dirX;
+        const x2 = dx2 * dirY - dy2 * dirX;
+        camWalls.push({ w, x1, z1, x2, z2 });
+    }
+
+    const zBuf = new Float32Array(W);
+    zBuf.fill(1e9);
+
+    for (let col = 0; col < W; col++) {
+        const camX = (2.0 * col) / W - 1.0;
+        const raySlope = camX * halfFov;
+        const hits = [];
+
+        for (let i = 0; i < camWalls.length; i++) {
+            const cw = camWalls[i];
+            const vx = cw.x2 - cw.x1;
+            const vz = cw.z2 - cw.z1;
+            const denom = vx - raySlope * vz;
+            if (Math.abs(denom) < 1e-5) continue;
+            const t = (raySlope * cw.z1 - cw.x1) / denom;
+            if (t < 0.0 || t > 1.0) continue;
+            const dist = cw.z1 + t * vz;
+            if (dist <= 2.0) continue;
+
+            const cross = cw.x1 * cw.z2 - cw.z1 * cw.x2;
+            const frontIsS1 = cross >= 0 || cw.w.s2 < 0;
+            const fSec = scene.sectors[frontIsS1 ? cw.w.s1 : cw.w.s2] || scene.sectors[0];
+            const bSec = cw.w.s2 >= 0 ? scene.sectors[frontIsS1 ? cw.w.s2 : cw.w.s1] : null;
+            hits.push({ dist, u: t * cw.w.len, w: cw.w, fSec, bSec, frontIsS1 });
+        }
+
+        hits.sort((a, b) => a.dist - b.dist);
+        if (hits.length > 0) zBuf[col] = hits[0].dist;
+
+        let openTop = 0;
+        let openBot = H - 1;
+
+        for (let h = 0; h < hits.length && openTop <= openBot; h++) {
+            const hit = hits[h];
+            const fSec = hit.fSec;
+            const invD = focal / hit.dist;
+            const ceilY = Math.round(halfH - (fSec.ceil - eyeZ) * invD);
+            const floorY = Math.round(halfH - (fSec.floor - eyeZ) * invD);
+
+            const cEnd = Math.min(openBot, ceilY - 1);
+            if (cEnd >= openTop) {
+                for (let y = openTop; y <= cEnd; y++) {
+                    const p = (y * W + col) * 4;
+                    if (fSec.isSky) {
+                        const g = Math.max(0.45, 1.0 - y / (halfH + 20));
+                        data[p] = 62 * g + 28; data[p + 1] = 98 * g + 38; data[p + 2] = 156 * g + 52; data[p + 3] = 255;
+                    } else {
+                        const rd = Math.abs((fSec.ceil - eyeZ) * focal / Math.max(1, halfH - y));
+                        const sh = Math.min(1.0, (fSec.light / 255) / (1.0 + rd * 0.0014));
+                        data[p] = fSec.ceilRgb[0] * sh; data[p + 1] = fSec.ceilRgb[1] * sh; data[p + 2] = fSec.ceilRgb[2] * sh; data[p + 3] = 255;
+                    }
+                }
+                openTop = cEnd + 1;
+            }
+
+            const fStart = Math.max(openTop, floorY + 1);
+            if (fStart <= openBot) {
+                for (let y = fStart; y <= openBot; y++) {
+                    const p = (y * W + col) * 4;
+                    const rd = Math.abs((eyeZ - fSec.floor) * focal / Math.max(1, y - halfH));
+                    const sh = Math.min(1.05, (fSec.light / 255) / (1.0 + rd * 0.0014));
+                    data[p] = fSec.floorRgb[0] * sh; data[p + 1] = fSec.floorRgb[1] * sh; data[p + 2] = fSec.floorRgb[2] * sh; data[p + 3] = 255;
+                }
+                openBot = fStart - 1;
+            }
+            if (openTop > openBot) break;
+
+            const fakeC = Math.abs(hit.w.x2 - hit.w.x1) > Math.abs(hit.w.y2 - hit.w.y1) ? 1.08 : 0.90;
+            const baseSh = Math.min(1.12, (fSec.light / 255) * fakeC / (1.0 + hit.dist * 0.0011));
+            const uGrid = (Math.floor(hit.u) % 32 === 0) ? 0.76 : 1.0;
+
+            if (!hit.bSec) {
+                const colRgb = hit.w.midRgb;
+                const y0 = Math.max(openTop, ceilY);
+                const y1 = Math.min(openBot, floorY);
+                for (let y = y0; y <= y1; y++) {
+                    const wz = eyeZ + ((halfH - y) / invD);
+                    const s = baseSh * ((Math.floor(wz) % 16 === 0) ? 0.78 : uGrid);
+                    const p = (y * W + col) * 4;
+                    data[p] = Math.min(255, colRgb[0] * s);
+                    data[p + 1] = Math.min(255, colRgb[1] * s);
+                    data[p + 2] = Math.min(255, colRgb[2] * s);
+                    data[p + 3] = 255;
+                }
+                openTop = openBot + 1;
                 break;
-            }
-        }
-
-        if (this.playerMobjPtr === 0) {
-            this.log("Error al alocar mobj_t del jugador tras reset.", 'err');
-            return;
-        }
-
-        this.ticcmdPtr = this.module._get_ticcmd_pointer();
-        this.currentTic = 0;
-        this.currentEpisodeTics = 0;
-        this.currentTrail = [];
-        this.demoTicIndex = 0;
-
-        const config = MAP_CONFIGS[this.currentWadKey];
-        this.dom.valWaypoint.innerText = `${this.activeWaypointIdx + 1} / ${config.waypoints.length}`;
-        this.dom.txtCurrentGoal.innerText = config.waypoints[this.activeWaypointIdx].name;
-
-        this.lastPlayerState = this.readPlayerState();
-        this.renderAll();
-        this.log(`Nivel reiniciado. Spawn asentado en (${this.lastPlayerState.x.toFixed(1)}, ${this.lastPlayerState.y.toFixed(1)}).`);
-    }
-
-    readPlayerState() {
-        if (!this.playerMobjPtr || !this.module) return null;
-        const dv = new DataView(this.module.HEAPU8.buffer);
-        const ptr = this.playerMobjPtr;
-
-        const x = dv.getInt32(ptr + 12, true) / 65536.0;
-        const y = dv.getInt32(ptr + 16, true) / 65536.0;
-        const z = dv.getInt32(ptr + 20, true) / 65536.0;
-        const angleBam = dv.getUint32(ptr + 32, true);
-        const angleDeg = (angleBam / 4294967296.0) * 360.0;
-        const momx = dv.getInt32(ptr + 72, true) / 65536.0;
-        const momy = dv.getInt32(ptr + 76, true) / 65536.0;
-        const speed = Math.sqrt(momx * momx + momy * momy);
-        const health = dv.getInt32(ptr + 108, true);
-
-        // Lidar nativo C (rayos en -45, -20, 0, 20, 45 deg)
-        let lidarDist = 0;
-        let lidarAngles = [-45, -20, 0, 20, 45];
-        let lidarRays = [];
-
-        if (typeof this.module._get_ray_distance === 'function') {
-            for (let a of lidarAngles) {
-                const dist = this.module._get_ray_distance(a);
-                lidarRays.push({ offsetDeg: a, distance: dist });
-                if (a === 0) lidarDist = dist;
-            }
-        }
-
-        return { x, y, z, angleBam, angleDeg, momx, momy, speed, health, lidarDist, lidarRays };
-    }
-
-    injectTicCmd(cmd) {
-        if (!this.ticcmdPtr || !this.module) return;
-        const dv = new DataView(this.module.HEAPU8.buffer);
-        const ptr = this.ticcmdPtr;
-
-        // Inyección FFI verificada con d_ticcmd.h real de Chocolate Doom:
-        dv.setInt8(ptr + 0, cmd.forwardmove || 0);
-        dv.setInt8(ptr + 1, cmd.sidemove || 0);
-        dv.setInt16(ptr + 2, cmd.angleturn || 0, true);
-        dv.setUint8(ptr + 4, 0);                 // chatchar
-        dv.setUint8(ptr + 5, cmd.buttons || 0); // CRÍTICO: offset real +5 en Chocolate Doom
-        dv.setUint8(ptr + 6, 0);                 // consistancy
-        dv.setUint8(ptr + 7, 0);                 // buttons2
-    }
-
-    simStep() {
-        if (!this.isLoaded) return;
-
-        const mode = this.dom.modeSelect.value;
-        const state = this.readPlayerState();
-        if (!state) return;
-
-        let cmd = { forwardmove: 0, sidemove: 0, angleturn: 0, buttons: 0 };
-
-        if (mode === 'train') {
-            cmd = this.stepAutonomousLearning(state);
-        } else if (mode === 'demo' && this.loadedDemo) {
-            cmd = this.stepDemoPlayback();
-        } else {
-            // Modo libre o por defecto (idle o manual)
-            cmd = { forwardmove: 0, sidemove: 0, angleturn: 0, buttons: 0 };
-        }
-
-        this.injectTicCmd(cmd);
-        this.module._run_single_tic();
-        this.currentTic++;
-        this.currentEpisodeTics++;
-
-        const newState = this.readPlayerState();
-        this.lastPlayerState = newState;
-        this.currentTrail.push({ x: newState.x, y: newState.y });
-
-        // Actualizar UI Táctica
-        this.updateHUD(newState, cmd);
-    }
-
-    stepAutonomousLearning(state) {
-        const config = MAP_CONFIGS[this.currentWadKey];
-        const targetWp = config.waypoints[this.activeWaypointIdx];
-
-        const dx = targetWp.x - state.x;
-        const dy = targetWp.y - state.y;
-        const dist = Math.sqrt(dx * dx + dy * dy);
-
-        // Verificar si conquistó el Waypoint actual (radio de 72 unidades)
-        if (dist < 72) {
-            this.log(`🎯 ¡WAYPOINT ${this.activeWaypointIdx + 1} CONQUISTADO! (${targetWp.name}) en ${this.currentEpisodeTics} TICs.`, 'success');
-            this.bestPolicy = this.activePolicy.clone();
-            this.bestTrail = [...this.currentTrail];
-            this.bestTicsForWaypoint = this.currentEpisodeTics;
-
-            this.activeWaypointIdx++;
-            if (this.activeWaypointIdx >= config.waypoints.length) {
-                this.log(`🏆 ¡MAPA TERMINADO CON ÉXITO AUTÓNOMO!`, 'success');
-                this.activeWaypointIdx = 0; // Loop o siguiente nivel
-            }
-
-            this.resetSimulation();
-            return { forwardmove: 0, sidemove: 0, angleturn: 0, buttons: 0 };
-        }
-
-        // Si se agota el tiempo del episodio, mutar y reiniciar
-        if (this.currentEpisodeTics >= this.maxTicsPerEpisode) {
-            this.historyTrails.push([...this.currentTrail]);
-            if (this.historyTrails.length > 20) this.historyTrails.shift();
-
-            this.generation++;
-            this.activePolicy = this.bestPolicy.clone();
-            this.activePolicy.mutate(0.25, 0.5); // Mutación de exploración
-            this.resetSimulation();
-            return { forwardmove: 0, sidemove: 0, angleturn: 0, buttons: 0 };
-        }
-
-        // Normalización de entradas para la red neuronal Lite
-        const targetAngleDeg = Math.atan2(dy, dx) * (180.0 / Math.PI);
-        let relAngle = targetAngleDeg - state.angleDeg;
-        while (relAngle <= -180) relAngle += 360;
-        while (relAngle > 180) relAngle -= 360;
-
-        const rayCenter = state.lidarRays[2] ? state.lidarRays[2].distance / 1024.0 : 1.0;
-        const rayLeft   = state.lidarRays[0] ? state.lidarRays[0].distance / 1024.0 : 1.0;
-        const rayRight  = state.lidarRays[4] ? state.lidarRays[4].distance / 1024.0 : 1.0;
-
-        const inputs = [
-            Math.min(dist / 2000.0, 1.0),
-            relAngle / 180.0,
-            state.speed / 20.0,
-            rayCenter,
-            rayLeft,
-            rayRight
-        ];
-
-        const acts = this.activePolicy.evaluate(inputs);
-
-        // Mapeo a ticcmd_t
-        const forwardmove = Math.round(acts[0] * 50);
-        const sidemove = Math.round(acts[1] * 50);
-        const angleturn = Math.round(acts[2] * 3500);
-        const buttons = (acts[3] > 0.2) ? BT_USE : 0; // Pulsa BT_USE si la IA lo decide
-
-        return { forwardmove, sidemove, angleturn, buttons };
-    }
-
-    stepDemoPlayback() {
-        if (!this.loadedDemo || this.demoTicIndex >= this.loadedDemo.tics.length) {
-            this.log("Demo terminada. Reiniciando replay...", 'info');
-            this.demoTicIndex = 0;
-            this.resetSimulation();
-            return { forwardmove: 0, sidemove: 0, angleturn: 0, buttons: 0 };
-        }
-
-        const tic = this.loadedDemo.tics[this.demoTicIndex++];
-        return tic;
-    }
-
-    async handleLmpUpload(e) {
-        const file = e.target.files[0];
-        if (!file) return;
-
-        try {
-            const buf = await file.arrayBuffer();
-            this.loadedDemo = parseLMP(new Uint8Array(buf));
-            this.log(`Demo ${file.name} cargada: ${this.loadedDemo.tics.length} TICs. Versión: ${this.loadedDemo.header.version}`, 'success');
-            this.demoTicIndex = 0;
-            this.resetSimulation();
-        } catch (err) {
-            this.log(`Error al parsear .lmp: ${err.message}`, 'err');
-        }
-    }
-
-    updateHUD(state, cmd) {
-        const config = MAP_CONFIGS[this.currentWadKey];
-        this.dom.txtTic.innerText = this.currentTic;
-        this.dom.txtCoords.innerText = `X: ${state.x.toFixed(1)} | Y: ${state.y.toFixed(1)} | ${state.angleDeg.toFixed(1)}°`;
-
-        this.dom.valGen.innerText = `Gen #${this.generation}`;
-        this.dom.valWaypoint.innerText = `${this.activeWaypointIdx + 1} / ${config.waypoints.length}`;
-        this.dom.valBestTics.innerText = this.bestTicsForWaypoint ? `${this.bestTicsForWaypoint} T` : '--';
-        this.dom.valSpeed.innerText = `${state.speed.toFixed(2)} u/tic`;
-
-        // Indicador SR50 (>= 9.5 u/tic es rango SR50)
-        if (state.speed >= 9.5) {
-            this.dom.valSpeed.classList.add('active');
-        } else {
-            this.dom.valSpeed.classList.remove('active');
-        }
-
-        // BT_USE (+5)
-        if (cmd.buttons & BT_USE) {
-            this.dom.valBtUse.innerText = "ACTIVO [USE]";
-            this.dom.valBtUse.classList.add('pulse');
-        } else {
-            this.dom.valBtUse.innerText = "INACTIVO";
-            this.dom.valBtUse.classList.remove('pulse');
-        }
-
-        // Lidar Frontal
-        this.dom.valLidar.innerText = `${state.lidarDist.toFixed(0)} u`;
-
-        // Barra de Progreso
-        const progressPct = ((this.activeWaypointIdx / config.waypoints.length) * 100);
-        this.dom.txtProgressPct.innerText = `${progressPct.toFixed(1)}%`;
-        this.dom.progressFill.style.width = `${progressPct}%`;
-    }
-
-    renderAll() {
-        this.renderDoomFramebuffer();
-        this.renderRadar();
-    }
-
-    renderDoomFramebuffer() {
-        if (!this.module || !this.isLoaded) return;
-
-        const screenPtr = this.module._get_screen_buffer();
-        const playpalPtr = this.module._get_playpal_pointer();
-        if (!screenPtr || !playpalPtr) return;
-
-        const memory = this.module.HEAPU8;
-        const data = this.imgData.data;
-
-        // Decodificación directa y veloz de 8-bit a 32-bit RGBA
-        for (let i = 0; i < 64000; i++) {
-            const palIndex = memory[screenPtr + i];
-            const palOff = playpalPtr + (palIndex * 3);
-            const p = i * 4;
-
-            data[p + 0] = memory[palOff + 0]; // R
-            data[p + 1] = memory[palOff + 1]; // G
-            data[p + 2] = memory[palOff + 2]; // B
-            data[p + 3] = 255;                // A
-        }
-
-        this.ctxDoom.putImageData(this.imgData, 0, 0);
-    }
-
-    renderRadar() {
-        const ctx = this.ctxRadar;
-        const w = this.dom.radarCanvas.width;
-        const h = this.dom.radarCanvas.height;
-        const config = MAP_CONFIGS[this.currentWadKey];
-
-        // Fondo oscuro táctico
-        ctx.fillStyle = "#090c10";
-        ctx.fillRect(0, 0, w, h);
-
-        // Cuadrícula sutil
-        ctx.strokeStyle = "#141c28";
-        ctx.lineWidth = 1;
-        const gridSize = 40;
-        for (let x = 0; x < w; x += gridSize) {
-            ctx.beginPath();
-            ctx.moveTo(x, 0);
-            ctx.lineTo(x, h);
-            ctx.stroke();
-        }
-        for (let y = 0; y < h; y += gridSize) {
-            ctx.beginPath();
-            ctx.moveTo(0, y);
-            ctx.lineTo(w, y);
-            ctx.stroke();
-        }
-
-        const toScreen = (mapX, mapY) => {
-            const relX = (mapX - config.radarCenter.x) * config.radarScale;
-            const relY = -(mapY - config.radarCenter.y) * config.radarScale; // Invertir Y para coordenadas de pantalla
-            return {
-                x: (w / 2) + relX,
-                y: (h / 2) + relY
-            };
-        };
-
-        // 1. Dibujar Estelas Históricas (Intentos anteriores de la IA)
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = "rgba(255, 51, 102, 0.25)";
-        for (const trail of this.historyTrails) {
-            if (trail.length < 2) continue;
-            ctx.beginPath();
-            const p0 = toScreen(trail[0].x, trail[0].y);
-            ctx.moveTo(p0.x, p0.y);
-            for (let i = 1; i < trail.length; i++) {
-                const p = toScreen(trail[i].x, trail[i].y);
-                ctx.lineTo(p.x, p.y);
-            }
-            ctx.stroke();
-        }
-
-        // 2. Dibujar Mejor Estela Registrada (Verde neón brillante)
-        if (this.bestTrail.length > 1) {
-            ctx.lineWidth = 2;
-            ctx.strokeStyle = "rgba(0, 255, 102, 0.85)";
-            ctx.beginPath();
-            const p0 = toScreen(this.bestTrail[0].x, this.bestTrail[0].y);
-            ctx.moveTo(p0.x, p0.y);
-            for (let i = 1; i < this.bestTrail.length; i++) {
-                const p = toScreen(this.bestTrail[i].x, this.bestTrail[i].y);
-                ctx.lineTo(p.x, p.y);
-            }
-            ctx.stroke();
-        }
-
-        // 3. Dibujar Estela Actual (Amarillo/Cian)
-        if (this.currentTrail.length > 1) {
-            ctx.lineWidth = 2;
-            ctx.strokeStyle = "rgba(0, 240, 255, 0.8)";
-            ctx.beginPath();
-            const p0 = toScreen(this.currentTrail[0].x, this.currentTrail[0].y);
-            ctx.moveTo(p0.x, p0.y);
-            for (let i = 1; i < this.currentTrail.length; i++) {
-                const p = toScreen(this.currentTrail[i].x, this.currentTrail[i].y);
-                ctx.lineTo(p.x, p.y);
-            }
-            ctx.stroke();
-        }
-
-        // 4. Dibujar Waypoints
-        for (let i = 0; i < config.waypoints.length; i++) {
-            const wp = config.waypoints[i];
-            const p = toScreen(wp.x, wp.y);
-            const isActive = (i === this.activeWaypointIdx);
-
-            // Halo del waypoint activo
-            if (isActive) {
-                ctx.fillStyle = "rgba(0, 240, 255, 0.2)";
-                ctx.beginPath();
-                ctx.arc(p.x, p.y, 20, 0, Math.PI * 2);
-                ctx.fill();
-            }
-
-            ctx.fillStyle = isActive ? "#00f0ff" : "#ffd700";
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, 8, 0, Math.PI * 2);
-            ctx.fill();
-
-            ctx.fillStyle = "#000";
-            ctx.font = "bold 9px monospace";
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            ctx.fillText((i + 1).toString(), p.x, p.y);
-
-            // Nombre del waypoint
-            ctx.fillStyle = isActive ? "#00f0ff" : "#8899aa";
-            ctx.font = "10px monospace";
-            ctx.textAlign = "left";
-            ctx.fillText(wp.name, p.x + 12, p.y - 4);
-        }
-
-        // 5. Dibujar Marine y Rayos Lidar
-        const state = this.lastPlayerState;
-        if (state) {
-            const mp = toScreen(state.x, state.y);
-
-            // Dibujar Rayos Lidar (Raycasting nativo de Doom)
-            if (state.lidarRays && state.lidarRays.length > 0) {
-                ctx.lineWidth = 1;
-                for (const ray of state.lidarRays) {
-                    const totalAngleDeg = state.angleDeg + ray.offsetDeg;
-                    const rad = totalAngleDeg * (Math.PI / 180.0);
-                    const hitMapX = state.x + Math.cos(rad) * ray.distance;
-                    const hitMapY = state.y + Math.sin(rad) * ray.distance;
-                    const hp = toScreen(hitMapX, hitMapY);
-
-                    // Línea láser
-                    ctx.strokeStyle = "rgba(0, 240, 255, 0.4)";
-                    ctx.beginPath();
-                    ctx.moveTo(mp.x, mp.y);
-                    ctx.lineTo(hp.x, hp.y);
-                    ctx.stroke();
-
-                    // Punto de impacto
-                    ctx.fillStyle = "#00f0ff";
-                    ctx.fillRect(hp.x - 2, hp.y - 2, 4, 4);
+            } else {
+                const bSec = hit.bSec;
+                if (bSec.ceil < fSec.ceil && !(fSec.isSky && bSec.isSky)) {
+                    const bCeilY = Math.round(halfH - (bSec.ceil - eyeZ) * invD);
+                    const y0 = Math.max(openTop, ceilY);
+                    const y1 = Math.min(openBot, bCeilY);
+                    const upCol = hit.frontIsS1 ? hit.w.upRgb : hit.w.bUpRgb;
+                    for (let y = y0; y <= y1; y++) {
+                        const wz = eyeZ + ((halfH - y) / invD);
+                        const s = baseSh * ((Math.floor(wz) % 16 === 0) ? 0.78 : uGrid);
+                        const p = (y * W + col) * 4;
+                        data[p] = Math.min(255, upCol[0] * s);
+                        data[p + 1] = Math.min(255, upCol[1] * s);
+                        data[p + 2] = Math.min(255, upCol[2] * s);
+                        data[p + 3] = 255;
+                    }
+                    if (bCeilY >= openTop) openTop = bCeilY + 1;
+                }
+                if (bSec.floor > fSec.floor) {
+                    const bFloorY = Math.round(halfH - (bSec.floor - eyeZ) * invD);
+                    const y0 = Math.max(openTop, bFloorY);
+                    const y1 = Math.min(openBot, floorY);
+                    const lowCol = hit.frontIsS1 ? hit.w.lowRgb : hit.w.bLowRgb;
+                    for (let y = y0; y <= y1; y++) {
+                        const wz = eyeZ + ((halfH - y) / invD);
+                        const s = baseSh * ((Math.floor(wz) % 16 === 0) ? 0.78 : uGrid);
+                        const p = (y * W + col) * 4;
+                        data[p] = Math.min(255, lowCol[0] * s);
+                        data[p + 1] = Math.min(255, lowCol[1] * s);
+                        data[p + 2] = Math.min(255, lowCol[2] * s);
+                        data[p + 3] = 255;
+                    }
+                    if (bFloorY <= openBot) openBot = bFloorY - 1;
+                }
+                if (bSec.ceil <= bSec.floor) {
+                    openTop = openBot + 1;
+                    break;
                 }
             }
+        }
 
-            // Halo de BT_USE (si está pulsando el botón +5)
-            const dv = new DataView(this.module.HEAPU8.buffer);
-            const currentButtons = dv.getUint8(this.ticcmdPtr + 5);
-            if (currentButtons & BT_USE) {
-                ctx.fillStyle = "rgba(255, 215, 0, 0.5)";
-                ctx.beginPath();
-                ctx.arc(mp.x, mp.y, 16, 0, Math.PI * 2);
-                ctx.fill();
+        if (openTop <= openBot) {
+            for (let y = openTop; y <= openBot; y++) {
+                const p = (y * W + col) * 4;
+                data[p] = 44; data[p + 1] = 54; data[p + 2] = 74; data[p + 3] = 255;
             }
-
-            // Cuerpo del Marine (Círculo de colisión radio 16 u)
-            ctx.fillStyle = "#ffffff";
-            ctx.beginPath();
-            ctx.arc(mp.x, mp.y, 6, 0, Math.PI * 2);
-            ctx.fill();
-
-            // Vector de orientación del Marine (Triángulo)
-            const angleRad = state.angleDeg * (Math.PI / 180.0);
-            const tipX = mp.x + Math.cos(angleRad) * 14;
-            const tipY = mp.y - Math.sin(angleRad) * 14; // Eje Y invertido en pantalla
-            ctx.strokeStyle = "#00ff66";
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(mp.x, mp.y);
-            ctx.lineTo(tipX, tipY);
-            ctx.stroke();
         }
     }
 
-    start() {
-        if (!this.isLoaded) return;
-        this.isRunning = true;
-        this.dom.btnStart.innerText = "⏸ Pausar";
-        this.dom.btnStart.classList.remove('primary');
-        this.dom.btnStart.classList.add('success');
-        this.log("Simulación en ejecución.", 'info');
-
-        let lastTime = performance.now();
-        let frameCount = 0;
-
-        const loop = (currentTime) => {
-            if (!this.isRunning) return;
-
-            // Medición de FPS
-            frameCount++;
-            if (currentTime - lastTime >= 1000) {
-                this.dom.txtFps.innerText = frameCount.toFixed(1);
-                frameCount = 0;
-                lastTime = currentTime;
+    // Billboard Things (Monsters, Keys, Barrels, Pickups)
+    if (Array.isArray(scene.things)) {
+        const vis = [];
+        for (const th of scene.things) {
+            const dx = th.x - px, dy = th.y - py;
+            const tz = dx * dirX + dy * dirY;
+            if (tz <= 16 || tz > 2200) continue;
+            const tx = dx * dirY - dy * dirX;
+            if (Math.abs(tx) > tz * 1.25) continue;
+            vis.push({ th, tx, tz });
+        }
+        vis.sort((a, b) => b.tz - a.tz);
+        for (const vt of vis) {
+            const sx = Math.round((W * 0.5) * (1.0 + vt.tx / (vt.tz * halfFov)));
+            const invD = focal / vt.tz;
+            const yBot = Math.round(halfH - (floorZ - eyeZ) * invD);
+            const yTop = Math.round(halfH - (floorZ + vt.th.height - eyeZ) * invD);
+            const hw = Math.max(1, Math.round(vt.th.radius * invD));
+            const sh = Math.min(1.0, 1.0 / (1.0 + vt.tz * 0.0012));
+            for (let x = Math.max(0, sx - hw); x <= Math.min(W - 1, sx + hw); x++) {
+                if (vt.tz >= zBuf[x]) continue;
+                const nx = Math.abs(x - sx) / Math.max(1, hw);
+                for (let y = Math.max(0, yTop); y <= Math.min(H - 1, yBot); y++) {
+                    const ny = (y - yTop) / Math.max(1, yBot - yTop);
+                    if (ny < 0.2 && nx > 0.65) continue;
+                    const p = (y * W + x) * 4;
+                    data[p] = vt.th.rgb[0] * sh;
+                    data[p + 1] = vt.th.rgb[1] * sh;
+                    data[p + 2] = vt.th.rgb[2] * sh;
+                    data[p + 3] = 255;
+                }
             }
-
-            // Ejecutar según velocidad seleccionada
-            for (let s = 0; s < this.simSpeed; s++) {
-                this.simStep();
-            }
-
-            this.renderAll();
-            requestAnimationFrame(loop);
-        };
-
-        requestAnimationFrame(loop);
+        }
     }
 
-    pause() {
-        this.isRunning = false;
-        this.dom.btnStart.innerText = "▶ Reanudar";
-        this.dom.btnStart.classList.remove('success');
-        this.dom.btnStart.classList.add('primary');
-        this.log("Simulación pausada.");
+    offCtx.putImageData(imgData, 0, 0);
+
+    // Classic marine weapon bob + crosshair on scaled canvas
+    ctx3d.imageSmoothingEnabled = false;
+    ctx3d.drawImage(offscreen, 0, 0, canvas3d.width, canvas3d.height);
+
+    const spd = pt.speed || 0;
+    const bobX = Math.sin(state.currentTic * 0.35) * Math.min(12, spd * 0.5);
+    const bobY = Math.abs(Math.cos(state.currentTic * 0.35)) * Math.min(8, spd * 0.35);
+    const cx = canvas3d.width * 0.5 + bobX;
+    const by = canvas3d.height;
+
+    if ((pt.buttons & 1) !== 0) {
+        ctx3d.fillStyle = 'rgba(255, 210, 64, 0.9)';
+        ctx3d.beginPath();
+        ctx3d.arc(cx, by - 76 + bobY, 18, 0, Math.PI * 2);
+        ctx3d.fill();
+    }
+    ctx3d.fillStyle = '#4b5563';
+    ctx3d.fillRect(cx - 22, by - 58 + bobY, 44, 58);
+    ctx3d.fillStyle = '#9ca3af';
+    ctx3d.fillRect(cx - 10, by - 70 + bobY, 20, 18);
+
+    // Subtle center reticle
+    ctx3d.strokeStyle = 'rgba(34, 211, 238, 0.7)';
+    ctx3d.lineWidth = 1.5;
+    ctx3d.beginPath();
+    ctx3d.moveTo(canvas3d.width / 2 - 6, canvas3d.height / 2);
+    ctx3d.lineTo(canvas3d.width / 2 + 6, canvas3d.height / 2);
+    ctx3d.moveTo(canvas3d.width / 2, canvas3d.height / 2 - 6);
+    ctx3d.lineTo(canvas3d.width / 2, canvas3d.height / 2 + 6);
+    ctx3d.stroke();
+}
+
+function renderMinimap() {
+    const W = miniCanvas.width;
+    const H = miniCanvas.height;
+    miniCtx.clearRect(0, 0, W, H);
+
+    const lines = state.linedefs || [];
+    if (lines.length === 0) return;
+
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const l of lines) {
+        minX = Math.min(minX, l[0], l[2]);
+        maxX = Math.max(maxX, l[0], l[2]);
+        minY = Math.min(minY, l[1], l[3]);
+        maxY = Math.max(maxY, l[1], l[3]);
+    }
+    const pad = 8;
+    const scale = Math.min((W - pad * 2) / Math.max(1, maxX - minX), (H - pad * 2) / Math.max(1, maxY - minY));
+    const tx = x => pad + (x - minX) * scale;
+    const ty = y => H - pad - (y - minY) * scale;
+    miniCanvas._proj = { minX, minY, scale, pad, H };
+
+    miniCtx.lineWidth = 1;
+    for (const l of lines) {
+        miniCtx.strokeStyle = l[4] === 3 ? '#f87171' : (l[4] === 2 ? '#fbbf24' : '#334e7b');
+        miniCtx.beginPath();
+        miniCtx.moveTo(tx(l[0]), ty(l[1]));
+        miniCtx.lineTo(tx(l[2]), ty(l[3]));
+        miniCtx.stroke();
+    }
+
+    if (state.trace.length > 1) {
+        miniCtx.strokeStyle = '#22d3ee';
+        miniCtx.lineWidth = 1.6;
+        miniCtx.beginPath();
+        for (let i = 0; i < state.trace.length; i++) {
+            const p = state.trace[i];
+            if (i === 0) miniCtx.moveTo(tx(p.x), ty(p.y));
+            else miniCtx.lineTo(tx(p.x), ty(p.y));
+        }
+        miniCtx.stroke();
+
+        const cur = state.trace[Math.max(0, Math.min(state.trace.length - 1, state.currentTic - 1))];
+        if (cur) {
+            miniCtx.fillStyle = '#34d399';
+            miniCtx.beginPath();
+            miniCtx.arc(tx(cur.x), ty(cur.y), 3.5, 0, Math.PI * 2);
+            miniCtx.fill();
+        }
     }
 }
 
-// Inicializar Dashboard al cargar el DOM
-window.addEventListener('DOMContentLoaded', async () => {
-    const dashboard = new DoomDashboard();
-    await dashboard.loadEngine();
-    dashboard.resetSimulation();
-});
+function updateHUDAndTable() {
+    const total = Math.max(1, state.totalTics || state.trace.length || 1);
+    const cur = Math.max(1, Math.min(total, state.currentTic || 1));
+    const pt = state.trace[cur - 1] || { speed: 0, kills: 0, secrets: 0, prndIndex: 0 };
+
+    el('hudTic').textContent = `${cur} / ${total}`;
+    el('hudTime').textContent = `${(cur / 35).toFixed(2)}s / ${(total / 35).toFixed(2)}s`;
+    el('hudSpeed').textContent = `${(pt.speed || 0).toFixed(2)} u/t`;
+    el('hudKS').textContent = `K ${pt.kills ?? state.stats.kills}/${state.stats.totalKills || 0} · S ${pt.secrets ?? state.stats.secrets}/${state.stats.totalSecrets || 0}`;
+
+    const stEl = el('hudStatus');
+    if (state.desync) {
+        stEl.textContent = 'DESYNC';
+        stEl.className = 'kpi-val bad';
+    } else {
+        stEl.textContent = state.savedTics > 0 ? `OK (-${state.savedTics}t)` : 'OK (v1.9)';
+        stEl.className = 'kpi-val ok';
+    }
+
+    const slider = el('ticSlider');
+    slider.max = String(total);
+    slider.value = String(cur);
+
+    // Populate 9-row XDRE table centered on Tic T
+    const tbody = el('xdreBody');
+    tbody.innerHTML = '';
+    const start = Math.max(1, Math.min(Math.max(1, total - 8), cur - 4));
+    const end = Math.min(total, start + 8);
+    for (let t = start; t <= end; t++) {
+        const cmd = state.tics[t - 1] || { forwardmove: 0, sidemove: 0, angleturn: 0, buttons: 0 };
+        const trPt = state.trace[t - 1] || { speed: 0, prndIndex: 0 };
+        const btnTxt = `${(cmd.buttons & 2) ? 'U' : ''}${(cmd.buttons & 1) ? 'A' : ''}` || '-';
+        const row = document.createElement('tr');
+        if (t === cur) row.className = 'active-tic';
+        row.innerHTML = `<td>${t}</td><td>${cmd.forwardmove}</td><td>${cmd.sidemove}</td><td>${cmd.angleturn}</td><td>${btnTxt}</td><td>${(trPt.speed || 0).toFixed(1)}</td><td>#${trPt.prndIndex ?? 0}</td>`;
+        row.addEventListener('click', () => setCursorTic(t, true));
+        tbody.appendChild(row);
+    }
+
+    const curCmd = state.tics[cur - 1];
+    if (curCmd) {
+        el('editFwd').value = curCmd.forwardmove;
+        el('editSide').value = curCmd.sidemove;
+        el('editTurn').value = curCmd.angleturn;
+        el('editUse').checked = (curCmd.buttons & 2) !== 0;
+        el('editAtk').checked = (curCmd.buttons & 1) !== 0;
+    }
+
+    if (state.coachStatus) {
+        el('coachBadge').textContent = state.coachStatus.badge;
+    }
+
+    render3DViewport();
+    renderMinimap();
+}
+
+async function fetchFullState() {
+    const s = await apiJson('/api/state');
+    applyFullState(s);
+}
+
+function applyFullState(s) {
+    if (!s || !s.map) return;
+    state.revision = s.revision || state.revision;
+    state.wad = s.wad || state.wad;
+    state.map = s.map || state.map;
+    state.category = s.category || state.category;
+    state.tasMode = s.tasMode || 'vanilla';
+    state.currentTic = s.currentTic || 1;
+    state.totalTics = s.totalTics || (s.trace ? s.trace.length : 1);
+    state.stats = s.stats || state.stats;
+    state.savedTics = s.savedTics || 0;
+    state.desync = Boolean(s.desync);
+    state.coachStatus = s.coachStatus || state.coachStatus;
+    if (Array.isArray(s.tics)) state.tics = s.tics;
+    if (Array.isArray(s.trace)) state.trace = s.trace;
+    if (Array.isArray(s.waypoints)) state.waypoints = s.waypoints;
+    if (Array.isArray(s.linedefs)) state.linedefs = s.linedefs;
+    if (s.scene3d) state.scene3d = s.scene3d;
+
+    const wadSel = el('wadSelect');
+    const normWad = state.wad.toLowerCase().includes('doom2') ? 'doom2' : (
+        state.wad.toLowerCase().includes('plutonia') ? 'plutonia' : (
+            state.wad.toLowerCase().includes('tnt') ? 'tnt' : 'doom1'
+        )
+    );
+    if (wadSel.value !== normWad) wadSel.value = normWad;
+    populateMapOptions(normWad, state.map);
+    el('catSelect').value = state.category;
+    el('tasModeSelect').value = state.tasMode;
+    if (s.lastMessage) setStatus(s.lastMessage);
+
+    updateHUDAndTable();
+}
+
+let syncTimer = null;
+function setCursorTic(newTic, pushToServer = true) {
+    const total = Math.max(1, state.totalTics);
+    state.currentTic = Math.max(1, Math.min(total, Math.round(newTic)));
+    updateHUDAndTable();
+    if (pushToServer) {
+        clearTimeout(syncTimer);
+        syncTimer = setTimeout(() => {
+            apiJson('/api/state', 'POST', { currentTic: state.currentTic, compact: true }).catch(() => {});
+        }, 35);
+    }
+}
+
+// =========================================================================
+// UI EVENT WIRING
+// =========================================================================
+function initUI() {
+    populateMapOptions('doom1', 'E1M1');
+
+    // Macro buttons + bilingual ES/EN tooltips
+    const pal = el('macroPalette');
+    for (const m of MACROS_UI) {
+        const b = document.createElement('button');
+        b.className = 'btn';
+        b.textContent = m.short;
+        b.title = m.tip;
+        b.addEventListener('mouseenter', () => { el('macroTooltip').textContent = m.tip; });
+        b.addEventListener('click', async () => {
+            const span = Math.max(1, Number(el('macroSpan').value || 10));
+            setStatus(`Aplicando macro ${m.short} en tics ${state.currentTic}..${state.currentTic + span - 1}...`);
+            const res = await apiJson('/api/splice', 'POST', {
+                ops: [{ op: 'apply_trick', trick: m.id, startTic: state.currentTic, endTic: state.currentTic + span - 1 }]
+            });
+            if (res.ok && res.state) applyFullState(res.state);
+        });
+        pal.appendChild(b);
+    }
+
+    // Pro Mode toggle & 4 Tabs
+    el('btnTogglePro').addEventListener('click', () => {
+        state.proOpen = !state.proOpen;
+        el('workspace').classList.toggle('pro-open', state.proOpen);
+        el('btnTogglePro').classList.toggle('btn-purple', state.proOpen);
+    });
+
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('.tab-btn').forEach(x => x.classList.remove('active'));
+            document.querySelectorAll('.tab-body').forEach(x => x.classList.remove('active'));
+            btn.classList.add('active');
+            el(btn.dataset.tab).classList.add('active');
+        });
+    });
+
+    // Top bar selectors
+    el('wadSelect').addEventListener('change', async () => {
+        const w = el('wadSelect').value;
+        const defaultMap = w === 'doom1' ? 'E1M1' : 'MAP01';
+        populateMapOptions(w, defaultMap);
+        const res = await apiJson('/api/state', 'POST', { wad: w, map: defaultMap, category: el('catSelect').value });
+        if (res.state) applyFullState(res.state);
+    });
+
+    el('mapSelect').addEventListener('change', async () => {
+        const val = el('mapSelect').value;
+        if (val.startsWith('EPISODE_')) {
+            const ep = val.split('_')[1];
+            const firstMap = el('wadSelect').value === 'doom1' ? `E${ep}M1` : 'MAP01';
+            const res = await apiJson('/api/state', 'POST', { episodePreset: ep, map: firstMap });
+            if (res.state) applyFullState(res.state);
+            setStatus(`Episodio ${ep} seleccionado — usa ⚡ Auto-Optimizar o 🏁 Episodio Completo.`);
+        } else {
+            const res = await apiJson('/api/state', 'POST', { map: val, episodePreset: '' });
+            if (res.state) applyFullState(res.state);
+        }
+    });
+
+    el('catSelect').addEventListener('change', async () => {
+        const res = await apiJson('/api/state', 'POST', { category: el('catSelect').value });
+        if (res.state) applyFullState(res.state);
+    });
+
+    // 2 Primary Simple-Mode Buttons
+    el('btnShave').addEventListener('click', async () => {
+        const mapVal = el('mapSelect').value;
+        if (mapVal.startsWith('EPISODE_')) {
+            const ep = mapVal.split('_')[1];
+            setStatus(`⚡ Optimizando Episodio ${ep} completo...`);
+            await apiJson('/api/run', 'POST', { action: 'campaign', episode: ep });
+            return;
+        }
+        el('btnShave').disabled = true;
+        setStatus(`⚡ Auto-Optimizando ${state.map} [${state.category}] en Vanilla v1.9...`);
+        try {
+            const res = await apiJson('/api/run', 'POST', { action: 'shave', iters: 40 });
+            if (res.error) setStatus(`Aviso: ${res.error}`);
+        } finally {
+            setTimeout(() => { el('btnShave').disabled = false; }, 1200);
+        }
+    });
+
+    el('btnFocus3D').addEventListener('click', () => {
+        state.playing = !state.playing;
+        el('btnPlay').textContent = state.playing ? '⏸ Pause' : '▶ Play';
+    });
+
+    // Transport controls
+    el('btnStepM10').addEventListener('click', () => setCursorTic(state.currentTic - 10, true));
+    el('btnStepM1').addEventListener('click', () => setCursorTic(state.currentTic - 1, true));
+    el('btnStepP1').addEventListener('click', () => setCursorTic(state.currentTic + 1, true));
+    el('btnStepP10').addEventListener('click', () => setCursorTic(state.currentTic + 10, true));
+    el('ticSlider').addEventListener('input', e => setCursorTic(Number(e.target.value), true));
+    el('btnPlay').addEventListener('click', () => {
+        state.playing = !state.playing;
+        el('btnPlay').textContent = state.playing ? '⏸ Pause' : '▶ Play';
+    });
+
+    // Minimap click -> jump to nearest trajectory tic
+    miniCanvas.addEventListener('click', e => {
+        if (!miniCanvas._proj || state.trace.length === 0) return;
+        const rect = miniCanvas.getBoundingClientRect();
+        const sx = (e.clientX - rect.left) * (miniCanvas.width / rect.width);
+        const sy = (e.clientY - rect.top) * (miniCanvas.height / rect.height);
+        const { minX, minY, scale, pad, H } = miniCanvas._proj;
+        const wx = minX + (sx - pad) / scale;
+        const wy = minY + (H - pad - sy) / scale;
+        let bestTic = 1, bestD = Infinity;
+        for (let i = 0; i < state.trace.length; i++) {
+            const d = Math.hypot(state.trace[i].x - wx, state.trace[i].y - wy);
+            if (d < bestD) { bestD = d; bestTic = i + 1; }
+        }
+        setCursorTic(bestTic, true);
+    });
+
+    // Tab 1: Direct Splice, Live Manual Takeover, Micro Brute-Force
+    el('btnSpliceTic').addEventListener('click', async () => {
+        const btns = (el('editUse').checked ? 2 : 0) | (el('editAtk').checked ? 1 : 0);
+        const res = await apiJson('/api/splice', 'POST', {
+            currentTic: state.currentTic,
+            ops: [{
+                op: 'set_range',
+                startTic: state.currentTic,
+                endTic: state.currentTic,
+                forwardmove: Number(el('editFwd').value || 0),
+                sidemove: Number(el('editSide').value || 0),
+                angleturn: Number(el('editTurn').value || 0),
+                buttons: btns
+            }]
+        });
+        if (res.ok && res.state) applyFullState(res.state);
+    });
+
+    el('btnBruteforce').addEventListener('click', async () => {
+        const span = Math.max(2, Math.min(35, Number(el('bfSpan').value || 12)));
+        setStatus(`🔍 Micro Brute-Forcer probando variantes WASM en [${state.currentTic}..${state.currentTic + span}]...`);
+        const res = await apiJson('/api/splice', 'POST', {
+            ops: [{ op: 'bruteforce_window', startTic: state.currentTic, endTic: state.currentTic + span }]
+        });
+        if (res.ok && res.state) applyFullState(res.state);
+    });
+
+    el('btnTakeover').addEventListener('click', async () => {
+        if (!state.takeoverActive) {
+            state.playing = false;
+            state.takeoverActive = true;
+            state.takeoverStartTic = state.currentTic;
+            state.takeoverTics = [];
+            el('takeoverBanner').classList.add('active');
+            el('btnTakeover').textContent = '⏹ Detener y Re-Enganchar Demo';
+            setStatus(`🎮 Grabando tics manuales desde Tic ${state.currentTic}... Usa WASD / Flechas / E / Espacio.`);
+        } else {
+            state.takeoverActive = false;
+            el('takeoverBanner').classList.remove('active');
+            el('btnTakeover').textContent = '🎮 Grabar Teclado desde Tic T (WASD/Flechas/E/Espacio)';
+            if (state.takeoverTics.length > 0) {
+                setStatus(`Empalmando ${state.takeoverTics.length} tics manuales en WASM...`);
+                const res = await apiJson('/api/splice', 'POST', {
+                    ops: [{
+                        op: 'splice_manual',
+                        startTic: state.takeoverStartTic,
+                        tics: state.takeoverTics,
+                        replaceCount: state.takeoverTics.length
+                    }]
+                });
+                if (res.ok && res.state) applyFullState(res.state);
+            }
+        }
+    });
+
+    window.addEventListener('keydown', e => {
+        if (!state.takeoverActive) return;
+        state.heldKeys.add(e.code);
+        if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+    });
+    window.addEventListener('keyup', e => state.heldKeys.delete(e.code));
+
+    // Tab 2: Physics, Waypoints, NEAT, Campaign, Gemini Decision Coach
+    el('tasModeSelect').addEventListener('change', async () => {
+        const res = await apiJson('/api/state', 'POST', { tasMode: el('tasModeSelect').value });
+        if (res.state) applyFullState(res.state);
+    });
+
+    el('btnLoadWaypoints').addEventListener('click', async () => {
+        const src = el('wpSourceSelect').value;
+        setStatus(`Extrayendo waypoints (${src})...`);
+        const res = await apiJson(`/api/waypoints?wad=${encodeURIComponent(state.wad)}&map=${encodeURIComponent(state.map)}&source=${src}&category=${state.category}`);
+        if (res.ok) setStatus(`Waypoints listos: ${res.count} nodos (${res.source}).`);
+    });
+
+    el('btnRunNeat').addEventListener('click', async () => {
+        const gens = Number(el('trainIters').value || 20);
+        await apiJson('/api/run', 'POST', { action: 'neat', generations: gens });
+    });
+
+    el('btnRunCampaign').addEventListener('click', async () => {
+        const ep = state.map.startsWith('E') ? state.map[1] : '1';
+        await apiJson('/api/run', 'POST', { action: 'campaign', episode: ep, iters: Number(el('trainIters').value || 30) });
+    });
+
+    el('btnAskCoach').addEventListener('click', async () => {
+        el('coachOutput').textContent = 'Consultando gemini-decision-1...';
+        const res = await apiJson('/api/run', 'POST', { action: 'coach' });
+        if (res.ok && res.decision) {
+            const d = res.decision;
+            el('coachOutput').textContent = `[${d.source}] Macro: ${d.selectedMacro} | Calidad: ${d.quality} | Stuck: ${d.answers.is_stuck_or_desync.noul}`;
+        }
+    });
+
+    // Tab 3: WADs & DSDA
+    apiJson('/api/wads').then(res => {
+        const sel = el('localWadList');
+        sel.innerHTML = '';
+        for (const w of (res.localWads || [])) {
+            const o = document.createElement('option');
+            o.value = w.path;
+            o.textContent = `${w.name} (${w.sizeKB} KB)`;
+            sel.appendChild(o);
+        }
+    }).catch(() => {});
+
+    el('btnLoadLocalWad').addEventListener('click', async () => {
+        const p = el('customWadPath').value.trim() || el('localWadList').value;
+        if (!p) return;
+        const res = await apiJson('/api/wads', 'POST', { localPath: p });
+        if (res.ok) await fetchFullState();
+        else setStatus(`Error WAD: ${res.error}`);
+    });
+
+    el('btnRegisterWad').addEventListener('click', async () => {
+        const slug = el('dsdaSlug').value.trim();
+        if (!slug) return;
+        const res = await apiJson('/api/wads', 'POST', { slug });
+        setStatus(res.error ? `Error DSDA: ${res.error}` : `Slug DSDA registrado: ${slug}`);
+    });
+
+    el('btnHarvestSeed').addEventListener('click', async () => {
+        const slug = el('dsdaSlug').value.trim() || state.wad;
+        setStatus(`🌐 Cosechando demo DSDA para ${state.map} [${state.category}]...`);
+        const res = await apiJson('/api/wads', 'POST', { harvestSeed: true, slug, map: state.map, category: state.category });
+        if (res.ok) await fetchFullState();
+        else setStatus(`Aviso DSDA: ${res.error}`);
+    });
+
+    // Tab 4: Export, Verify & Media
+    el('btnExportLmp').addEventListener('click', () => {
+        window.location.href = '/api/download-lmp';
+    });
+
+    el('btnVerifyRun').addEventListener('click', async () => {
+        const res = await apiJson('/api/run', 'POST', { action: 'verify' });
+        if (res.ok) {
+            el('exportLog').textContent = `Verificado: ${res.verified ? 'DETERMINISTA 100% (run1==run2)' : 'DESYNC'} | Exited=${res.exited} @ Tic ${res.exitTic || '-'}`;
+        }
+    });
+
+    el('btnMakeGif').addEventListener('click', async () => {
+        el('exportLog').textContent = 'Renderizando GIF 3D real...';
+        const res = await apiJson('/api/run', 'POST', { action: 'gif' });
+        if (res.ok && res.gif) {
+            el('exportLog').textContent = `GIF creado: docs/doomforge_demo.gif (${Math.round(res.gif.bytes / 1024)} KB, ${res.gif.frames} cuadros).`;
+        }
+    });
+}
+
+// 35 Hz playback & live manual takeover loop
+setInterval(() => {
+    if (state.takeoverActive) {
+        let fwd = 0, side = 0, turn = 0, btns = 0;
+        if (state.heldKeys.has('KeyW') || state.heldKeys.has('ArrowUp')) fwd += 50;
+        if (state.heldKeys.has('KeyS') || state.heldKeys.has('ArrowDown')) fwd -= 50;
+        if (state.heldKeys.has('KeyD')) side += 40;
+        if (state.heldKeys.has('KeyA')) side -= 40;
+        if (state.heldKeys.has('ArrowLeft')) turn += 4 * 256;
+        if (state.heldKeys.has('ArrowRight')) turn -= 4 * 256;
+        if (state.heldKeys.has('KeyE')) btns |= 2;
+        if (state.heldKeys.has('Space')) btns |= 1;
+        state.takeoverTics.push({ forwardmove: fwd, sidemove: side, angleturn: turn, buttons: btns });
+        if (state.currentTic < state.totalTics) {
+            state.currentTic++;
+            updateHUDAndTable();
+        }
+        return;
+    }
+
+    if (state.playing && state.totalTics > 1) {
+        const next = state.currentTic >= state.totalTics ? 1 : state.currentTic + 1;
+        setCursorTic(next, next % 7 === 0);
+    }
+}, 1000 / 35);
+
+// Connect SSE `/api/events` so Applet Python <-> Web Studio 3D move in instant lockstep!
+function connectSSE() {
+    const es = new EventSource('/api/events');
+    es.onmessage = async ev => {
+        try {
+            const msg = JSON.parse(ev.data);
+            if (!msg.summary) return;
+            if (msg.type === 'map_loaded' || msg.type === 'job_finished' || state.trace.length === 0 || msg.summary.map !== state.map || msg.summary.totalTics !== state.totalTics) {
+                await fetchFullState();
+            } else {
+                state.currentTic = msg.summary.currentTic || state.currentTic;
+                state.desync = Boolean(msg.summary.desync);
+                state.savedTics = msg.summary.savedTics || 0;
+                if (msg.summary.lastMessage) setStatus(msg.summary.lastMessage);
+                updateHUDAndTable();
+            }
+        } catch {}
+    };
+    es.onerror = () => {
+        es.close();
+        setTimeout(connectSSE, 2000);
+    };
+}
+
+initUI();
+fetchFullState().then(connectSSE);

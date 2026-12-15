@@ -1,31 +1,29 @@
-*.wad
-*.wasm
-!wasm/chocolate-doom.wasm
-*.lmp
-!assets/map01_tas_ani.lmp
-!assets/episode1_tas_ani.lmp
-*.so
-*.o
-build/
-dist/
+# DoomForge AI v4.0 — Clean GitHub Ignore Rules
 node_modules/
-.DS_Store
-.aider*
-.clineignore
-.clinenrules
-.vscode/
-.docs_internals/
-
-# Archivos de sesión / rescate locales que nunca deben subir al repo
-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]_*.py
-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]_*.ps1
-recover*
-HANDOFF_*.md
-DOOM_TAS_FULL_CONTEXT_*.txt
-INDICE_SCRIPTS_RECUPERADOS.md
-PROMPT_AI_STUDIO*
-AGENTS.md
-colab_out/
-
 __pycache__/
 *.pyc
+.env
+*.key
+*keys*.txt
+
+# Proprietary IWADs (never commit commercial WADs)
+assets/doom.wad
+assets/doom1.wad
+assets/doom2.wad
+assets/plutonia.wad
+assets/tnt.wad
+*.WAD
+*.wad
+
+# Runtime training telemetry, local DSDA cache & legacy scratch
+colab_out/
+legacy/
+build/
+HANDOFF_*.md
+best_neat_run.lmp
+beam_search_run.lmp
+colab_verified.lmp
+tas_test_run.lmp
+*.log
+.DS_Store
+Thumbs.db

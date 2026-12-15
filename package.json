@@ -1,27 +1,40 @@
 {
-  "name": "doom1-tas-ia",
-  "version": "1.0.0",
-  "description": "Plataforma neuro-evolutiva (NEAT) de Tool-Assisted Speedrun (TAS) sobre Doom 1 WASM",
+  "name": "doomforge-ai",
+  "version": "4.0.0",
+  "description": "DoomForge AI v4.0 — Deterministic Vanilla Doom v1.9 Neuro-Evolution (NEAT) + RLfD Demo Distillation + PRNG-Aware Human-Seed TAS Shaver on Chocolate Doom WASM",
   "type": "module",
-  "main": "tas_host.mjs",
+  "main": "doomforge.mjs",
+  "bin": {
+    "doomforge": "./doomforge.mjs"
+  },
   "scripts": {
-    "start": "node tas_workstation.mjs",
-    "test": "node test_suite_all.mjs",
-    "generate-gif": "node scripts/generate_tas_gif.mjs",
-    "beam": "node beam_search_tas.mjs",
-    "runner": "node tas_doom2_runner.mjs",
+    "cli": "node doomforge.mjs",
+    "shave": "node doomforge.mjs shave",
+    "verify": "node doomforge.mjs verify",
+    "applet": "node doomforge.mjs applet",
+    "web": "node server_tas.mjs",
     "train": "node train_neat.mjs",
-    "start-client": "node server_tas.mjs"
+    "episode1": "node episode1_doom1_runner.mjs --episode=1 --category=uv_speed --seed=human",
+    "campaign": "node episode1_doom1_runner.mjs",
+    "test": "node test_suite_all.mjs",
+    "start": "node doomforge.mjs"
   },
   "keywords": [
     "doom",
+    "doom2",
+    "doomforge-ai",
     "neat",
     "wasm",
     "tas",
     "speedrun",
-    "ai",
+    "dsda",
+    "xdre",
+    "rlfd",
     "reinforcement-learning"
   ],
   "author": "Hans Soriano",
-  "license": "GPL-2.0"
+  "license": "GPL-2.0",
+  "dependencies": {
+    "@google/genai": "^3.9.0"
+  }
 }

@@ -34,7 +34,7 @@ export const BAM_SOUTH = 0xC0000000; // 270 deg (Sur, vector -Y)
  */
 export class TASDoom2Runner {
     constructor(options = {}) {
-        this.iwadPath = options.iwadPath || 'C:/Users/Numpay/Desktop/Juegos/doom/DOOM2.WAD';
+        this.iwadPath = options.iwadPath || path.resolve('./assets/doom2.wad');
         this.module = null;
         this.playerMobjPtr = 0;
         this.ticcmdPtr = 0;
@@ -537,7 +537,7 @@ if (isMainModule()) {
         console.log("==============================================================================");
 
         const runner = new TASDoom2Runner({
-            iwadPath: 'C:/Users/Numpay/Desktop/Juegos/doom/DOOM2.WAD'
+            iwadPath: path.resolve('./assets/doom2.wad')
         });
 
         console.log("[TAS-INIT] Arrancando hipervisor WASM decapitado...");
@@ -586,7 +586,7 @@ if (isMainModule()) {
         console.log(`         Post-Wallrun: X: ${stateWallrun.x.toFixed(2)}, Y: ${stateWallrun.y.toFixed(2)}, Speed: ${stateWallrun.speed.toFixed(2)}`);
 
         // 5. Probar Exportación de Secuencia grabada a Demo LMP Oficial Vanilla v1.9
-        const demoPath = path.resolve('C:/Users/Numpay/Desktop/Codes/Doom1-TAS-IA/tas_test_run.lmp');
+        const demoPath = path.resolve('./colab_out/tas_test_run.lmp');
         console.log(`\n[TEST-5] Exportando ${runner.recordedTics.length} TICs grabados a ${demoPath}...`);
         const lmpBuffer = exportLMP(runner.recordedTics, demoPath, {
             skill: SK_MEDIUM,

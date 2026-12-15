@@ -1,429 +1,572 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Doom TAS-IA // Autonomous Learning & Progression Dashboard</title>
-    <style>
-        :root {
-            --bg-color: #0b0d10;
-            --panel-bg: #141820;
-            --panel-border: #232a38;
-            --accent-cyan: #00f0ff;
-            --accent-green: #00ff66;
-            --accent-purple: #b026ff;
-            --accent-yellow: #ffd700;
-            --accent-red: #ff3366;
-            --text-main: #e0e6ed;
-            --text-dim: #7d8b99;
-        }
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DoomForge AI v4.0 — Estudio 3D & XDRE Workbench</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --panel: #131b2e;
+      --panel-2: #19243d;
+      --border: #263556;
+      --text: #e6eefc;
+      --muted: #8ea3c8;
+      --cyan: #22d3ee;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --purple: #a855f7;
+      --red: #f87171;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      font-size: 13px;
+      overflow: hidden;
+    }
+    .app-shell {
+      display: grid;
+      grid-template-rows: 48px 1fr 34px;
+      width: 100vw;
+      height: 100vh;
+    }
+    /* 1-ROW CLEAN TOP BAR */
+    .topbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 12px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .brand {
+      font-weight: 800;
+      letter-spacing: 0.4px;
+      color: var(--cyan);
+      margin-right: 6px;
+      font-size: 14px;
+    }
+    select, input[type="text"], input[type="number"] {
+      background: #0e1525;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 12.5px;
+      outline: none;
+    }
+    select:focus, input:focus { border-color: var(--cyan); }
+    .spacer { flex: 1; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      padding: 6px 11px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 12.5px;
+      transition: filter 0.12s, border-color 0.12s;
+      user-select: none;
+    }
+    .btn:hover { filter: brightness(1.14); border-color: #3f588c; }
+    .btn:disabled { opacity: 0.48; cursor: not-allowed; }
+    .btn-primary {
+      background: linear-gradient(135deg, #0284c7, #06b6d4);
+      border-color: #38bdf8;
+      color: #fff;
+      padding: 7px 14px;
+      font-size: 13px;
+    }
+    .btn-accent {
+      background: linear-gradient(135deg, #059669, #10b981);
+      border-color: #34d399;
+      color: #fff;
+    }
+    .btn-purple {
+      background: linear-gradient(135deg, #7e22ce, #9333ea);
+      border-color: #c084fc;
+      color: #fff;
+    }
+    .btn-danger {
+      background: #991b1b;
+      border-color: var(--red);
+      color: #fff;
+    }
 
-        * {
-            box-sizing: border-box;
-            margin: 0;
-            padding: 0;
-        }
+    /* MAIN WORKSPACE (SIMPLE MODE = 1 COLUMN, PRO MODE = 2 COLUMNS) */
+    .workspace {
+      display: grid;
+      grid-template-columns: 1fr;
+      overflow: hidden;
+      min-height: 0;
+    }
+    .workspace.pro-open {
+      grid-template-columns: 1fr 430px;
+    }
 
-        body {
-            background-color: var(--bg-color);
-            color: var(--text-main);
-            font-family: 'Consolas', 'Fira Code', 'Segoe UI Mono', monospace;
-            padding: 16px;
-            display: flex;
-            flex-direction: column;
-            gap: 16px;
-            min-height: 100vh;
-        }
+    /* CENTER STAGE: 3D VIEWPORT + 5-KPI HUD + SCRUBBER */
+    .stage {
+      display: flex;
+      flex-direction: column;
+      padding: 10px 12px;
+      gap: 8px;
+      min-width: 0;
+      min-height: 0;
+    }
+    .hud-strip {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 8px;
+    }
+    .kpi {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .kpi-label { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+    .kpi-val { font-family: Consolas, monospace; font-size: 14px; font-weight: 700; color: var(--text); }
+    .kpi-val.ok { color: var(--green); }
+    .kpi-val.bad { color: var(--red); }
 
-        /* Header Táctico */
-        header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            background: var(--panel-bg);
-            border: 1px solid var(--panel-border);
-            padding: 12px 20px;
-            border-radius: 8px;
-            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-        }
+    .viewport-wrap {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      background: #060911;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #canvas3d {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      image-rendering: pixelated;
+    }
+    #minimapCanvas {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      width: 175px;
+      height: 125px;
+      background: rgba(9, 14, 26, 0.84);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      cursor: crosshair;
+    }
+    .takeover-banner {
+      position: absolute;
+      bottom: 12px;
+      left: 12px;
+      background: rgba(153, 27, 27, 0.92);
+      border: 1px solid var(--red);
+      color: #fff;
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-weight: 700;
+      display: none;
+    }
+    .takeover-banner.active { display: block; }
 
-        .title-group h1 {
-            font-size: 18px;
-            color: var(--accent-cyan);
-            letter-spacing: 1px;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
+    .transport {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 10px;
+    }
+    #ticSlider { flex: 1; accent-color: var(--cyan); cursor: pointer; }
 
-        .title-group h1 span {
-            font-size: 11px;
-            background: rgba(0, 240, 255, 0.15);
-            color: var(--accent-cyan);
-            padding: 2px 8px;
-            border-radius: 4px;
-            border: 1px solid rgba(0, 240, 255, 0.3);
-        }
+    /* PRO MODE RIGHT DRAWER (HIDDEN BY DEFAULT) */
+    .pro-drawer {
+      display: none;
+      flex-direction: column;
+      background: var(--panel);
+      border-left: 1px solid var(--border);
+      min-height: 0;
+      overflow: hidden;
+    }
+    .workspace.pro-open .pro-drawer { display: flex; }
 
-        .config-controls {
-            display: flex;
-            gap: 12px;
-            align-items: center;
-        }
+    .tab-nav {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      background: #0e1525;
+      border-bottom: 1px solid var(--border);
+    }
+    .tab-btn {
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      color: var(--muted);
+      padding: 9px 4px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      color: var(--cyan);
+      border-bottom-color: var(--cyan);
+      background: var(--panel);
+    }
+    .tab-body {
+      display: none;
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      gap: 10px;
+      flex-direction: column;
+    }
+    .tab-body.active { display: flex; }
 
-        select, button, input[type="file"] {
-            background: #1b212c;
-            border: 1px solid var(--panel-border);
-            color: var(--text-main);
-            font-family: inherit;
-            padding: 6px 12px;
-            border-radius: 4px;
-            font-size: 13px;
-            cursor: pointer;
-            transition: all 0.2s;
-        }
+    .card {
+      background: #0e1525;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .card-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--cyan);
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
-        select:hover, button:hover {
-            border-color: var(--accent-cyan);
-        }
+    /* XDRE 9-ROW TIC TABLE */
+    table.xdre {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: Consolas, monospace;
+      font-size: 11.5px;
+    }
+    table.xdre th, table.xdre td {
+      border-bottom: 1px solid #1d2944;
+      padding: 3px 4px;
+      text-align: center;
+    }
+    table.xdre th { color: var(--muted); font-size: 10.5px; }
+    table.xdre tr.active-tic {
+      background: rgba(34, 211, 238, 0.18);
+      color: #fff;
+      font-weight: 700;
+    }
+    table.xdre tr { cursor: pointer; }
+    .macro-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 5px;
+    }
+    .macro-grid .btn { font-size: 11px; padding: 5px 4px; }
+    .tooltip-box {
+      font-size: 11px;
+      color: var(--amber);
+      min-height: 28px;
+      line-height: 1.3;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 99px;
+      font-size: 11px;
+      font-weight: 700;
+      background: #1e293b;
+      color: var(--cyan);
+      border: 1px solid var(--border);
+    }
 
-        button.primary {
-            background: #005577;
-            color: #fff;
-            border-color: var(--accent-cyan);
-            font-weight: bold;
-        }
-
-        button.primary:hover {
-            background: #0077aa;
-            box-shadow: 0 0 10px rgba(0, 240, 255, 0.4);
-        }
-
-        button.success {
-            background: #006633;
-            color: #fff;
-            border-color: var(--accent-green);
-        }
-
-        button.success:hover {
-            background: #008844;
-            box-shadow: 0 0 10px rgba(0, 255, 102, 0.4);
-        }
-
-        /* Barra de Progresión Global */
-        .progression-banner {
-            background: var(--panel-bg);
-            border: 1px solid var(--panel-border);
-            border-radius: 8px;
-            padding: 14px 20px;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-
-        .progression-header {
-            display: flex;
-            justify-content: space-between;
-            font-size: 13px;
-        }
-
-        .progression-header .badge {
-            color: var(--accent-green);
-            font-weight: bold;
-        }
-
-        .progress-track {
-            width: 100%;
-            height: 12px;
-            background: #10141b;
-            border-radius: 6px;
-            overflow: hidden;
-            border: 1px solid #252e3d;
-            position: relative;
-        }
-
-        .progress-fill {
-            height: 100%;
-            width: 0%;
-            background: linear-gradient(90deg, #00f0ff, #00ff66);
-            box-shadow: 0 0 12px rgba(0, 255, 102, 0.6);
-            transition: width 0.3s ease;
-        }
-
-        .metrics-row {
-            display: grid;
-            grid-template-columns: repeat(6, 1fr);
-            gap: 10px;
-            margin-top: 6px;
-        }
-
-        .metric-card {
-            background: #0f131a;
-            border: 1px solid #1e2430;
-            padding: 8px 12px;
-            border-radius: 6px;
-        }
-
-        .metric-card .label {
-            font-size: 11px;
-            color: var(--text-dim);
-            text-transform: uppercase;
-        }
-
-        .metric-card .val {
-            font-size: 15px;
-            font-weight: bold;
-            color: #fff;
-            margin-top: 2px;
-        }
-
-        .metric-card .val.active {
-            color: var(--accent-green);
-        }
-
-        .metric-card .val.pulse {
-            color: var(--accent-yellow);
-        }
-
-        /* Área de Dual Canvas */
-        .viewport-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 16px;
-        }
-
-        .canvas-box {
-            background: var(--panel-bg);
-            border: 1px solid var(--panel-border);
-            border-radius: 8px;
-            padding: 14px;
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-        }
-
-        .canvas-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            font-size: 13px;
-            color: var(--text-dim);
-        }
-
-        .canvas-header strong {
-            color: var(--accent-cyan);
-        }
-
-        .canvas-wrapper {
-            position: relative;
-            background: #000;
-            border-radius: 6px;
-            overflow: hidden;
-            border: 1px solid #1c222c;
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            aspect-ratio: 16 / 10;
-        }
-
-        canvas {
-            image-rendering: pixelated;
-            width: 100%;
-            height: 100%;
-            display: block;
-        }
-
-        .canvas-toolbar {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding-top: 4px;
-        }
-
-        .speed-buttons {
-            display: flex;
-            gap: 6px;
-        }
-
-        .speed-buttons button.active {
-            background: var(--accent-cyan);
-            color: #000;
-            font-weight: bold;
-        }
-
-        /* Consola de Eventos */
-        .log-container {
-            background: var(--panel-bg);
-            border: 1px solid var(--panel-border);
-            border-radius: 8px;
-            padding: 12px 16px;
-            max-height: 140px;
-            overflow-y: auto;
-            font-size: 12px;
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-        }
-
-        .log-entry {
-            line-height: 1.4;
-        }
-
-        .log-entry.info { color: #8ba2b9; }
-        .log-entry.success { color: var(--accent-green); }
-        .log-entry.warn { color: var(--accent-yellow); }
-        .log-entry.err { color: var(--accent-red); }
-
-        /* Status Pill */
-        .status-pill {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            font-size: 12px;
-            padding: 2px 8px;
-            border-radius: 12px;
-            background: rgba(0, 255, 102, 0.1);
-            color: var(--accent-green);
-            border: 1px solid rgba(0, 255, 102, 0.2);
-        }
-
-        .status-dot {
-            width: 6px;
-            height: 6px;
-            border-radius: 50%;
-            background: var(--accent-green);
-            box-shadow: 0 0 6px var(--accent-green);
-        }
-    </style>
+    /* 1-ROW CLEAN BOTTOM BAR */
+    .bottombar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 12px;
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+    }
+    #statusLine {
+      flex: 1;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-family: Consolas, monospace;
+    }
+  </style>
 </head>
 <body>
+  <div class="app-shell">
+    <!-- BARRA SUPERIOR LIMPIA (1 SOLA FILA) -->
+    <header class="topbar">
+      <span class="brand">🔥 DOOMFORGE AI</span>
 
-    <!-- Header Táctico -->
-    <header>
-        <div class="title-group">
-            <h1>DOOM TAS-IA <span>PROGRESIÓN VISIBLE EN VIVO</span></h1>
-        </div>
-        <div class="config-controls">
-            <label for="wadSelect" style="font-size: 12px; color: var(--text-dim);">Juego / IWAD:</label>
-            <select id="wadSelect">
-                <option value="doom2" selected>DOOM II (MAP01 Entryway)</option>
-                <option value="doom1">DOOM 1 (E1M1 Hangar)</option>
-            </select>
+      <label title="Juego o IWAD/PWAD">WAD:</label>
+      <select id="wadSelect">
+        <option value="doom1">DOOM 1 (Ultimate)</option>
+        <option value="doom2">DOOM 2 (Hell on Earth)</option>
+        <option value="plutonia">Final Doom: Plutonia</option>
+        <option value="tnt">Final Doom: TNT</option>
+      </select>
 
-            <label for="modeSelect" style="font-size: 12px; color: var(--text-dim);">Modo:</label>
-            <select id="modeSelect">
-                <option value="train" selected>🧠 Entrenamiento Autónomo en Vivo (NEAT)</option>
-                <option value="demo">📼 Replay Demo TAS (.lmp)</option>
-                <option value="free">🎮 Inspección Libre</option>
-            </select>
+      <label title="Mapa o Episodio Completo">Mapa:</label>
+      <select id="mapSelect"></select>
 
-            <button id="btnStart" class="primary">▶ Iniciar Simulación</button>
-            <button id="btnReset" class="btn">🔄 Reset</button>
-            <input type="file" id="lmpFileInput" accept=".lmp" style="display: none;">
-            <button id="btnLoadLmp" style="display: none;">📁 Cargar .LMP</button>
-        </div>
+      <label title="Categoría oficial DSDA">Categoría:</label>
+      <select id="catSelect">
+        <option value="uv_speed">uv_speed (UV-Speed)</option>
+        <option value="uv_max">uv_max (100% Kills/Secrets)</option>
+        <option value="nm_speed">nm_speed (Nightmare!)</option>
+        <option value="nm100s">nm100s (NM 100% Secrets)</option>
+        <option value="pacifist">pacifist (UV-Pacifist)</option>
+        <option value="tyson">tyson (Fist/Pistol)</option>
+        <option value="uv_fast">uv_fast (-fast)</option>
+        <option value="nomo">nomo (No Monsters)</option>
+      </select>
+
+      <div class="spacer"></div>
+
+      <button id="btnShave" class="btn btn-primary" title="Busca seed/demo y raspa tics en Vanilla v1.9 determinista">
+        ⚡ Auto-Optimizar (Shave)
+      </button>
+      <button id="btnFocus3D" class="btn btn-accent" title="Centra cámara 3D en vivo sincronizada con Applet Python">
+        ▶ Estudio 3D Vivo
+      </button>
     </header>
 
-    <!-- Barra de Progresión de Aprendizaje Global -->
-    <section class="progression-banner">
-        <div class="progression-header">
-            <div>
-                <strong>Progresión de Aprendizaje:</strong> 
-                <span id="txtCurrentGoal" style="color: var(--accent-cyan);">Avanzar por el pasillo inicial</span>
-            </div>
-            <div class="badge">
-                <span id="txtProgressPct">0.0%</span> del Mapa Conquistado
-            </div>
+    <!-- ÁREA CENTRAL + PANEL PRO OCULTO -->
+    <main id="workspace" class="workspace">
+      <section class="stage">
+        <!-- HUD MÍNIMO DE 5 DATOS -->
+        <div class="hud-strip">
+          <div class="kpi">
+            <span class="kpi-label">Tic Actual</span>
+            <span id="hudTic" class="kpi-val">1 / 315</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Tiempo (s)</span>
+            <span id="hudTime" class="kpi-val">0.03s / 9.00s</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Velocidad</span>
+            <span id="hudSpeed" class="kpi-val">0.00 u/t</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Kills &amp; Secrets</span>
+            <span id="hudKS" class="kpi-val">K 0/0 · S 0/0</span>
+          </div>
+          <div class="kpi">
+            <span class="kpi-label">Estado Vanilla v1.9</span>
+            <span id="hudStatus" class="kpi-val ok">OK (-2t)</span>
+          </div>
         </div>
 
-        <div class="progress-track">
-            <div id="progressFill" class="progress-fill"></div>
+        <!-- VISOR 3D EN VIVO (60 FPS CANVAS) + MINIMAPA VECTORIAL SINCRONIZADO -->
+        <div class="viewport-wrap">
+          <canvas id="canvas3d" width="640" height="400"></canvas>
+          <canvas id="minimapCanvas" width="175" height="125" title="Clic en la ruta para saltar al Tic más cercano"></canvas>
+          <div id="takeoverBanner" class="takeover-banner">
+            🎮 CONTROL MANUAL ACTIVO (WASD + Flechas + E=Usar + Espacio=Disparo) — Pulsa Detener para re-simular
+          </div>
         </div>
 
-        <div class="metrics-row">
-            <div class="metric-card">
-                <div class="label">Generación</div>
-                <div class="val" id="valGen">Gen #1</div>
-            </div>
-            <div class="metric-card">
-                <div class="label">Tramo Actual</div>
-                <div class="val" id="valWaypoint">1 / 4</div>
-            </div>
-            <div class="metric-card">
-                <div class="label">Récord Tics</div>
-                <div class="val" id="valBestTics">--</div>
-            </div>
-            <div class="metric-card">
-                <div class="label">Velocímetro SR50</div>
-                <div class="val" id="valSpeed">0.00 u/tic</div>
-            </div>
-            <div class="metric-card">
-                <div class="label">BT_USE (+5)</div>
-                <div class="val" id="valBtUse">INACTIVO</div>
-            </div>
-            <div class="metric-card">
-                <div class="label">Lidar Frontal</div>
-                <div class="val" id="valLidar">-- u</div>
-            </div>
+        <!-- CONTROLES DE TRANSPORTE -->
+        <div class="transport">
+          <button id="btnStepM10" class="btn">-10</button>
+          <button id="btnStepM1" class="btn">-1</button>
+          <button id="btnPlay" class="btn btn-accent">▶ Play</button>
+          <button id="btnStepP1" class="btn">+1</button>
+          <button id="btnStepP10" class="btn">+10</button>
+          <input id="ticSlider" type="range" min="1" max="315" value="1" />
         </div>
-    </section>
+      </section>
 
-    <!-- Visualización Dual en Paralelo -->
-    <main class="viewport-grid">
-        <!-- Canvas 1: Chocolate Doom WASM Framebuffer -->
-        <article class="canvas-box">
-            <div class="canvas-header">
-                <div><strong>MOTOR WASM</strong> // Framebuffer Nativo 320x200 (PLAYPAL)</div>
-                <div class="status-pill">
-                    <div class="status-dot"></div>
-                    <span id="txtEngineStatus">Listo</span>
-                </div>
-            </div>
-            <div class="canvas-wrapper">
-                <canvas id="doomCanvas" width="320" height="200"></canvas>
-            </div>
-            <div class="canvas-toolbar">
-                <div style="font-size: 11px; color: var(--text-dim);">
-                    FPS Simulación: <span id="txtFps" style="color: #fff;">35.0</span> | TIC: <span id="txtTic" style="color: #fff;">0</span>
-                </div>
-                <div class="speed-buttons">
-                    <button id="btnSpeed1x" class="active">1x (Real)</button>
-                    <button id="btnSpeed2x">2x</button>
-                    <button id="btnSpeed10x">10x Turbo</button>
-                    <button id="btnStepTic">Paso 1 TIC</button>
-                </div>
-            </div>
-        </article>
+      <!-- MODO PRO / STUDIO AVANZADO (4 PESTAÑAS LIMPIAS, OCULTO POR DEFECTO) -->
+      <aside class="pro-drawer">
+        <nav class="tab-nav">
+          <button class="tab-btn active" data-tab="tab1">1. XDRE</button>
+          <button class="tab-btn" data-tab="tab2">2. IA/Coach</button>
+          <button class="tab-btn" data-tab="tab3">3. WAD/DSDA</button>
+          <button class="tab-btn" data-tab="tab4">4. Export</button>
+        </nav>
 
-        <!-- Canvas 2: Radar Táctico / Automapa Top-Down + Lidar en Vivo -->
-        <article class="canvas-box">
-            <div class="canvas-header">
-                <div><strong>RADAR TÁCTICO TOP-DOWN</strong> // Raycasting Lidar + Estelas de Aprendizaje</div>
-                <div style="font-size: 11px; color: var(--accent-cyan);" id="txtCoords">X: 0 | Y: 0 | 0.0°</div>
+        <!-- TAB 1: EDITOR XDRE & CONTROL MANUAL -->
+        <div id="tab1" class="tab-body active">
+          <div class="card">
+            <div class="card-title">Grilla XDRE Tic-a-Tic (9 filas centradas en Tic T)</div>
+            <table class="xdre">
+              <thead>
+                <tr><th>Tic</th><th>FWD</th><th>SIDE</th><th>TURN</th><th>BTN</th><th>SPD</th><th>PRND</th></tr>
+              </thead>
+              <tbody id="xdreBody"></tbody>
+            </table>
+            <div class="row">
+              <input id="editFwd" type="number" min="-50" max="50" value="50" style="width:54px" title="Forward (-50..50)" />
+              <input id="editSide" type="number" min="-50" max="50" value="50" style="width:54px" title="Sidemove (-50..50)" />
+              <input id="editTurn" type="number" min="-32768" max="32767" step="256" value="0" style="width:68px" title="Angleturn (múltiplos 256)" />
+              <label><input id="editUse" type="checkbox" /> USE</label>
+              <label><input id="editAtk" type="checkbox" /> ATK</label>
+              <button id="btnSpliceTic" class="btn btn-primary">Splice (~15ms)</button>
             </div>
-            <div class="canvas-wrapper">
-                <canvas id="radarCanvas" width="640" height="400"></canvas>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Tomar Control Manual (Live Takeover)</div>
+            <div class="row">
+              <button id="btnTakeover" class="btn btn-danger" style="flex:1">
+                🎮 Grabar Teclado desde Tic T (WASD/Flechas/E/Espacio)
+              </button>
             </div>
-            <div class="canvas-toolbar">
-                <div style="font-size: 11px; color: var(--text-dim);">
-                    <span style="color: #00f0ff;">■ Lidar Laser</span> | 
-                    <span style="color: #00ff66;">■ Mejor Estela</span> | 
-                    <span style="color: #ff3366;">■ Intentos Previos</span> | 
-                    <span style="color: #ffd700;">● Waypoints</span>
-                </div>
-                <div>
-                    <button id="btnClearTrails" style="font-size: 11px; padding: 3px 8px;">Limpiar Estelas</button>
-                </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Paleta de Macros Speedrun (Rango T..T+N)</div>
+            <div class="row">
+              <label>Ventana +N tics:</label>
+              <input id="macroSpan" type="number" min="1" max="140" value="14" style="width:62px" />
             </div>
-        </article>
+            <div class="macro-grid" id="macroPalette"></div>
+            <div id="macroTooltip" class="tooltip-box">Pasa el cursor sobre un macro para ver su explicación ES/EN.</div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Micro Brute-Forcer XDRE [T .. T+N]</div>
+            <div class="row">
+              <label>N tics:</label>
+              <input id="bfSpan" type="number" min="2" max="35" value="12" style="width:60px" />
+              <button id="btnBruteforce" class="btn btn-purple" style="flex:1">🔍 Brute-Force Ventana</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: IA, ENTRENAMIENTO & GEMINI DECISION COACH -->
+        <div id="tab2" class="tab-body">
+          <div class="card">
+            <div class="card-title">Motor de Física TAS</div>
+            <div class="row">
+              <select id="tasModeSelect" style="flex:1">
+                <option value="vanilla">Vanilla v1.9 (SR40 Turn — Legal DSDA)</option>
+                <option value="unrestricted">Unrestricted (Turn-on-SR50)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Entrenamiento Avanzado &amp; Waypoints</div>
+            <div class="row">
+              <label>Gens / Iters:</label>
+              <input id="trainIters" type="number" min="5" max="200" value="40" style="width:68px" />
+              <select id="wpSourceSelect" style="flex:1">
+                <option value="auto">Waypoints: Auto Dijkstra WAD</option>
+                <option value="web">Waypoints: Densos DSDA Web</option>
+              </select>
+            </div>
+            <div class="row">
+              <button id="btnLoadWaypoints" class="btn">📍 Cargar Waypoints</button>
+              <button id="btnRunNeat" class="btn btn-primary">🧬 Entrenar NEAT</button>
+              <button id="btnRunCampaign" class="btn btn-purple">🏁 Episodio Completo</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Gemini Decision Coach (gemini-decision-1)</div>
+            <div class="row">
+              <span id="coachBadge" class="badge">Offline Determinista $0</span>
+              <button id="btnAskCoach" class="btn btn-accent">🧠 Consultar Ventana</button>
+            </div>
+            <div id="coachOutput" class="tooltip-box" style="color:var(--text)">
+              Contrato oficial v1beta `ai.decisions.create` listo (0 output tokens).
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: WADs, EXPANSIONES & DSDA ARCHIVE -->
+        <div id="tab3" class="tab-body">
+          <div class="card">
+            <div class="card-title">Cargar .WAD Local Detectado</div>
+            <div class="row">
+              <select id="localWadList" style="flex:1"></select>
+              <button id="btnLoadLocalWad" class="btn btn-primary">Cargar WAD</button>
+            </div>
+            <div class="row">
+              <input id="customWadPath" type="text" placeholder="Ruta local opcional a .wad (Sigil, Scythe...)" style="flex:1" />
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">DSDA Archive Harvester (dsdarchive.com)</div>
+            <div class="row">
+              <input id="dsdaSlug" type="text" placeholder="Slug DSDA (ej: plutonia, scythe, sigil)" style="flex:1" />
+              <button id="btnRegisterWad" class="btn">+Registrar Slug</button>
+            </div>
+            <div class="row">
+              <button id="btnHarvestSeed" class="btn btn-accent" style="flex:1">
+                🌐 Descargar Demo/Seed Humano DSDA para Mapa Actual
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 4: EXPORTAR, VERIFICAR & MEDIA -->
+        <div id="tab4" class="tab-body">
+          <div class="card">
+            <div class="card-title">Exportar &amp; Verificar Vanilla Doom v1.9</div>
+            <div class="row">
+              <button id="btnExportLmp" class="btn btn-primary" style="flex:1">💾 Descargar .LMP v1.9</button>
+              <button id="btnVerifyRun" class="btn btn-accent" style="flex:1">✔ Verificar run1==run2</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Generación Multimedia Real</div>
+            <div class="row">
+              <button id="btnMakeGif" class="btn btn-purple" style="flex:1">
+                🎬 Generar GIF Real 3D (docs/doomforge_demo.gif)
+              </button>
+            </div>
+            <div id="exportLog" class="tooltip-box">Listo para exportar `.lmp` 109-byte Vanilla v1.9.</div>
+          </div>
+        </div>
+      </aside>
     </main>
 
-    <!-- Consola de Eventos en Tiempo Real -->
-    <footer class="log-container" id="logContainer">
-        <div class="log-entry info">[SISTEMA] Dashboard de Progresión Visible inicializado. Esperando comando de arranque.</div>
+    <!-- BARRA INFERIOR LIMPIA (1 LÍNEA + UN ÚNICO BOTÓN MODO PRO) -->
+    <footer class="bottombar">
+      <span class="status-dot"></span>
+      <span id="statusLine">Conectando con DoomForge SSOT Server...</span>
+      <button id="btnTogglePro" class="btn">⚙ Modo Pro (XDRE · Macros · IA · WADs)</button>
     </footer>
+  </div>
 
-    <!-- Script del Cliente Táctico -->
-    <script type="module" src="./app.mjs"></script>
+  <script type="module" src="./app.mjs"></script>
 </body>
 </html>

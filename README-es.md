@@ -1,164 +1,112 @@
-<div align="center">
-  <h1>Doom1-TAS-IA // El Mata-DSDA</h1>
-  <p><strong>Estudio TAS Autónomo y Plataforma de Speedrunning con Neuro-Evolución (NEAT) y Beam Search sobre Chocolate Doom compilado a WebAssembly.</strong></p>
-  <p><em>Desarrollado en Colín, Región del Maule, Chile (2026) por Hans ("Punkito", Bajo 5 Cuerdas 30.9 Hz) & Anita Natalia Ibarra (ANI)</em></p>
-  <a href="https://colab.research.google.com/github/blackmetalhans/Doom1-TAS-IA/blob/master/colab/Doom_TAS_IA_Cloud_Trainer.ipynb">
-    <img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab" height="28">
-  </a>
-  &nbsp;
-  <a href="https://buymeacoffee.com/punkito">
-    <img src="https://img.shields.io/badge/Buy_Me_A_Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black" alt="Buy Me A Coffee">
-  </a>
-</div>
+# 🔥 DoomForge AI v4.0 (Español)
 
-<br/>
+> **Estudio Determinista de Nueva Generación para Speedrunning y TAS de Doom v1.9: Editor XDRE Tic-a-Tic, Toma de Control Manual en Vivo, Trucos Secretos y Neuroevolución WASM (`0` dependencias externas npm/pip · `$0.00 CLP` costo operativo).**
 
-<div align="center">
-  <img src="assets/ui_banner_tas.jpg" alt="Doom TAS-IA Tactical Banner" width="100%"/>
-</div>
+**[🇺🇸 Read English Documentation](./README.md)**
 
-<br/>
-
-### 🎥 Telemetría Visual y Captura en Vivo
-
-| 3D Gameplay WASM (320x200 PLAYPAL) | Radar Top-Down Táctico Lidar | Transición de Episodio 1 |
-| :---: | :---: | :---: |
-| ![TAS Gameplay Record](assets/map01_tas_5s.gif) | ![TAS Radar HUD](assets/tas_radar_hud.gif) | ![Episode 1 Transition](assets/episode1_transition_tas.gif) |
-| *Récord mundial en 0:05.29 (185 tics).* | *Estelas de aprendizaje y rayos Lidar.* | *Avance continuo multi-nivel.* |
+![DoomForge AI v4.0 Estudio 3D WAD + Radar Vectorial + Editor XDRE en Vivo](./docs/doomforge_demo.gif)
 
 ---
 
-## 🌟 ¿Qué es Doom1-TAS-IA?
+## 🎯 ¿Por qué DoomForge AI jubila a las reliquias antiguas de TAS?
 
-**Doom1-TAS-IA ("El Mata-DSDA")** es una plataforma híbrida de Tool-Assisted Speedrunning (TAS) y optimización algorítmica diseñada para demoler récords mundiales en Doom 1 y Doom 2.
+Las herramientas clásicas para armar demos de Doom (como viejos builds de XDRE o editores hexadecimales a ciegas) obligaban a elegir entre editar tablas interminables sin ver la geometría del mapa o usar bots ciegos que giraban en círculos y rompían el `P_Random()` de los combates.
 
-A diferencia de entornos basados en captura de video externa o emuladores lentos, este sistema corre directamente sobre **Chocolate Doom v1.9 compilado a WebAssembly (WASM32 / ILP32)** e interactúa con la memoria lineal del motor en tiempo real vía punteros FFI (`DataView`).
+**DoomForge AI v4.0** integra **Chocolate Doom v1.9 real compilado a WebAssembly (`complevel 2 / 3 / 4`, `byte[0] == 109`)** y se adapta a **todo tipo de jugador o creador de TAS**:
 
-### 🏆 Logros Clave Validados:
-- ⚡ **Récord MAP01 (Entryway) en 0:05.29 (185 tics)**: validado deterministamente en `dsda-doom.exe -levelstat` y Chocolate Doom.
-- 🏁 **Corrida Continua del Episodio 1 Completo (`assets/episode1_tas_ani.lmp`)**: encadenamiento de niveles con transiciones rápidas sin pérdida de inercia ni desincronización de gametics.
-- 📐 **Suite de Macros TAS Bare-Metal**: SR50 (+41.4% de velocidad pura a 23.33 u/tic), ángulos BAM (Binary Angle Measurement), squeezes/glides de 32 unidades, zero-press contra switches y wallrun ortogonal.
-- 🔧 **Corrección Crítica del Bug de Botones (`ticcmdPtr + 5`)**: Reparación en la alineación de memoria donde `buttons` se ubica exactamente en el offset `+5` (después de `forwardmove`, `sidemove`, y `angleturn` de 16 bits), garantizando la activación determinista del bit `BT_USE`.
-- 🖥️ **Workstation Terminal 3-Paneles (`tas_workstation.mjs` + `Lanzar_Workstation_TAS.bat`)**: Consola de trinchera con interfaz ncurses/blessed dividida en telemetría de tics, radar de haz evolutivo y monitor de memoria FFI.
-- 🗺️ **Extractor Automático BFS (`wad_navigator.mjs`)**: Lee directamente los lumps binarios (`THINGS`, `LINEDEFS`, `SIDEDEFS`, `VERTEXES`, `SECTORS`) de cualquier mapa (`MAP01`..`MAP11` de `DOOM2.WAD` o `E1M1`..`E1M8` de `doom1.wad`) calculando la ruta óptima de waypoints sin requerir coordenadas manuales.
-- ☁️ **Google Colab Cloud Studio (`colab/Doom_TAS_IA_Cloud_Trainer.ipynb`)**: Entrenador en la nube con optimizador evolutivo NEAT y Beam Search para exploración y refinamiento paralelo en hardware acelerado.
-- 💾 **Memoria Optimizada (Cero GC)**: Pool estático de 2 buffers de 64MB (`checkpointBuffer` y `bestBranchBuffer`) respetando equipos modestos (AMD E2-9000e, 8GB RAM).
-
----
-
-## 🎨 Galería Retro 1994 UAC & Easter Eggs de Trinchera
-*Diseño conceptual, estética de manual MS-DOS y secretos de ingeniería de autoría de **Hans ("Punkito", Colín, Maule, Chile - Frecuencia de Bajo 30.9 Hz)**.*
-
-<div align="center">
-
-| Insignia de Récord Mundial | Workstation vs XDRE |
-| :---: | :---: |
-| <img src="assets/tas_record_badge.jpg" width="400"/> | <img src="assets/workstation_vs_xdre_poster.jpg" width="400"/> |
-| *Certificación determinista 0:05.29.* | *Manifiesto comparativo frente a herramientas clásicas.* |
-
-| Diagrama de Macros TAS | Blueprint WASM Time-Machine |
-| :---: | :---: |
-| <img src="assets/tas_macros_diagram.jpg" width="400"/> | <img src="assets/wasm_timemachine_blueprint.jpg" width="400"/> |
-| *Vectores de velocidad SR50 y ángulos BAM.* | *Estructura de memoria lineal e inyección FFI.* |
-
-| Expresiones del Marine TAS | Credencial UAC Oficial Punkito |
-| :---: | :---: |
-| <img src="assets/doomguy_tas_faces.jpg" width="400"/> | <img src="assets/uac_idcard_hans_punkito.jpg" width="400"/> |
-| *Estados de concentración del HUD Doomguy.* | *Credencial de trinchera UAC / Colín Maule.* |
-
-| Easter Egg: BFG-30.9 Hz Slap Bass | ENDOOM Screen: Firma de Trinchera |
-| :---: | :---: |
-| <img src="assets/easteregg_slap_bfg309.jpg" width="400"/> | <img src="assets/endoom_signature_punkito.jpg" width="400"/> |
-| *El secreto de las 5 cuerdas y la frecuencia de 30.9 Hz.* | *Pantalla de créditos y despedida en texto MS-DOS.* |
-
-| Textura Panel Táctico UAC |
-| :---: |
-| <img src="assets/ui_panel_tex.jpg" width="600"/> |
-| *Superficie metálica de control y monitoreo industrial.* |
-
-</div>
+1. **⚡ PRNG-Aware Human-Seed TAS Shaver (`doomforge.mjs shave`):**
+   - Toma demos reales de `dsdarchive.com`, guarda snapshots instantáneos del heap WASM de 64 MB (`0 GC`) y recorta tics desde el switch de salida hacia atrás (`Tail-First -> Empalme de Puertas/Inercia -> Pulido de Micro-Ángulos`) sin desincronizar el `prndindex` (`0..255`) ni los monstruos.
+   - **Resultados verificados:** `E1M1 UV-Speed` recortado de **`317 -> 315 tics` (`8.99s`, sub-9s!)**; `MAP02 UV-Max` recortado de **`1946 -> 1943 tics`** conservando **`90/90 Kills` y `1/1 Secret`**.
+2. **🎛️ Editor Manual Estilo XDRE + Fuerza Bruta Local en WASM:**
+   - Tabla tic a tic en vivo (`Tic | FWD | SIDE | TURN | BTN | Velocidad | X,Y | PRND Daño Siguiente`) para artesanos de tics hechos a mano, con edición por rangos, inserción/borrado de tics, `Undo/Redo`, Savestates instantáneos y botón **`🔬 Brute-Force Ventana [A..B]`** que resuelve puertas y curvas cerradas en `<30ms`.
+3. **🕹️ Toma de Control Manual en Vivo ("Tomar el Volante unos Segundos"):**
+   - Pausa cualquier demo en el tic que quieras (tanto en el **Estudio Web 3D** como en el **Estudio Nativo de Escritorio**), pulsa **`🔴 Tomar Control Manual Aquí`**, juega tú mismo por `1–10 segundos` (`WASD + Flechas + Espacio=USE + F=Disparo`) y empalma tus tics humanos directamente dentro del `.lmp` validado en WASM.
+4. **🗺️ Episodios Completos, Todos los Waypoints Web y Expansiones DSDA:**
+   - Selector directo de mapas individuales o **episodios/campañas completas** de **The Ultimate Doom (`E1M1..E4M9`, Episodios 1 al 4)** y **Doom II (`MAP01..MAP32`, Starport / City / Hell / Secretos)**.
+   - Soporte integrado + botón **`+WAD DSDA`** para **Final Doom (`plutonia`, `tnt`)**, **SIGIL** y megawads clásicos (**`scythe`, `av`, `hr`, `mm`, `mm2`, `requiem`, `pl2`, `btsxe1`**, o cualquier slug en `dsdarchive.com/api/demos`).
+   - Extrae y usa **todos los waypoints de las demos web** (spawn, puertas, switches, vértices de curva, secretos y ruta densa) y permite agregar/borrar waypoints propios con un clic en el radar.
 
 ---
 
-## 🎮 Suite de Macros de Speedrunning TAS
+## 🖥️ Interfaz Progressive Disclosure: Modo Simple vs Modo Pro (4 Pestañas) + Estudio 3D SSE
 
-| Macro | Función Técnica | Beneficio Físico en Doom Engine |
+Tanto la **App Nativa de Escritorio (`doomforge_applet.py`, `1180x660`)** como el **Estudio Web 3D (`js-client/`, `http://127.0.0.1:8080`)** caben holgados en pantallas `1280x700` / `1366x768` sin botones cortados, sincronizados en tiempo real contra una única fuente de verdad (`server_tas.mjs`) mediante **SSE (`/api/events`)**:
+
+- **✨ Modo Simple (Activo por Defecto al Abrir):**
+  - Barra superior limpia de 1 fila (`WAD`, `Mapa/Episodio`, `8 Categorías DSDA`, `⚡ Auto-Optimizar (Shave)`, `▶ Abrir Estudio 3D`), visor central (`wad_renderer_3d.mjs` con geometría `.wad` real `PLAYPAL` + portales + radar táctico), **HUD en vivo de 5 datos** (`Tic actual | Tiempo (s) | Velocidad | Kills & Secrets | Estado`) y botón único `⚙ Modo Pro` (panel avanzado colapsado por defecto).
+- **⚙️ Modo Pro (Oculto hasta Activarlo — 4 Pestañas Limpias):**
+  1. **`1. XDRE`** — Grilla de 9 filas tic a tic, splice WASM en `~15ms`, toma de control con teclado en vivo (`WASD + Flechas + Espacio + F`), 10 macros speedrun con tooltips bilingües `ES / EN` y micro brute-forcer de ventana.
+  2. **`2. IA / Coach`** — Diagnóstico táctico de atascos y recomendación de macros con `gemini-decision-1` (o fallback 100% offline determinista `$0`).
+  3. **`3. WAD / DSDA`** — Ejecutor de episodios completos, carga de `.wad` propios y cosechador en vivo de demos `dsdarchive.com`.
+  4. **`4. Export`** — Verificación determinista y exportación `.lmp` Vanilla v1.9 (`byte[0] == 109`).
+
+---
+
+## 🎩 Librería de Macros y Trucos Secretos de Speedrunners (Doom v1.9)
+
+| Macro / Truco | Mecánica Física en Doom v1.9 | Uso Táctico |
 | :--- | :--- | :--- |
-| **SR50** (`forward: 50, side: ±50`) | Combina avance máximo y strafe perpendicular desfasando la orientación 45°. | **+41.4% de velocidad pura** (de 16.66 u/tic a ~23.33-23.5 u/tic). |
-| **SqueezeGlide** (`BAM 0x40000000`) | Alinea matemáticamente al marine con el eje cardinal deseado inyectando micro-pulsos. | Deslizamiento perfecto por huecos de **32 unidades** sin colisión. |
-| **ZeroPress** (`BT_USE` alternado en offset `+5`) | Alterna el bit de uso en `ticcmdPtr + 5` cada tic generando flancos positivos. | Disparo instantáneo de puertas e interruptores al 1er contacto. |
-| **Wallrun** (`fwd: 50, side: ±50`) | Fuerza el vector hacia una pared ortogonal norte/sur/este/oeste. | Duplica el vector de aceleración deslizante contra muros. |
+| `SR50_R` / `SR50_L` | `FWD=50, SIDE=±50, TURN=0` (`23.57 u/tic`) | Sprint diagonal máximo legal en Vanilla (+41% de velocidad) |
+| `SR40_ARC_L` / `SR40_ARC_R` | `FWD=50, SIDE=±40, TURN=±768` | Curvas rápidas respetando la regla `G_BuildTiccmd` de Vanilla |
+| `GLIDE_32_CARDINAL` | Alineación cardinal BAM exacta + `FWD=4` | Cruzar grietas exactas de `32.000u` con el radio de `32u` del marine |
+| `WALLRUN_NORTH` | Bug `P_SlideMove` en muros Norte/Este | Impulso de ~`33+ u/tic` deslizándose pegado a murallas N/E |
+| `ZEROPRESS_USE` | Pulso limpio de flanco de subida `0 -> BT_USE` | Activar switches a través de muros (Zero-Press) y puertas al primer tic |
+| `KEYGRAB_BUMP` | Choque diagonal `SR50` contra pedestal | Agarrar llaves elevadas por solapamiento de caja (`<20u`) |
+| `ROCKET_BOOST_FIRE` | `BT_ATTACK` sincronizado con vector `SR50/40` | Impulso por explosión (Rocket/Damage Boost) hacia salidas altas |
+| `BRAKE_STOP` | Contrafreno `FWD=-50` por `1–2 tics` | Clavar la inercia al instante sobre plataformas o bordes estrechos |
+| `RNG_CYCLE_FIRE` | Avance controlado de `P_Random()` + vista previa | Manipular `prndindex` para asegurar tiros de `15 HP` o `8x` en proyectiles |
+| `WEAPON_SLOT` | `BT_CHANGE \| ((slot-1) << 3)` en 1 tic | Cambio instantáneo de arma sin soltar `SR50` |
 
 ---
 
-## 🏗️ Topología del Sistema
+## 🚀 Inicio Rápido (Cero Dependencias Externas)
 
-```mermaid
-graph TD
-    subgraph Emscripten WASM [Chocolate Doom Engine WASM 64MB]
-        C[Chocolate Doom C Engine]
-        MOBJ[mobj_t: x +12, y +16, angle +32]
-        CMD[ticcmd_t: buttons en offset +5]
-        FB[Framebuffer I_VideoBuffer 320x200]
-        C --- MOBJ
-        C --- CMD
-        C --- FB
-    end
+### Requisitos
+- **Node.js `>= 18`** (0 paquetes `npm` externos).
+- **Python `>= 3.9`** (`tkinter` estándar incluido; 0 paquetes `pip` externos).
+- **Tus IWADs originales:** Copia `doom1.wad` y/o `doom2.wad` (y opcionalmente `plutonia.wad` / `tnt.wad`) en `./assets/` o define `DOOMWADDIR`. *(Los `.wad` comerciales están protegidos en `.gitignore`).*
 
-    subgraph Hipervisor Node.js ES6
-        NAV[WADNavigator: Extractor BFS de Lumps]
-        BEAM[Beam Search Optimizer: 2 Buffers sin GC]
-        LMP[Parser & Exporter Vanilla LMP v1.9]
-        RUNNER[TASDoom2Runner: Hipervisor de Simulación]
-        NAV --> BEAM
-        BEAM --> RUNNER
-        RUNNER --> LMP
-    end
+### 1. Abrir Estudio Nativo de Escritorio (Inicia en Modo Simple, 0 RAM de Navegador)
+```bash
+python doomforge_applet.py
+# O doble clic en Launch_DoomForge_AI.bat en Windows (o: node doomforge.mjs applet)
+```
 
-    subgraph Interfaces y Visualización
-        WS[Workstation Terminal 3-Paneles: tas_workstation.mjs]
-        WEB[Estudio Web Local: server_tas.mjs en :8080]
-        COLAB[Google Colab: Doom_TAS_IA_Cloud_Trainer.ipynb]
-        DSDA[DSDA-Doom / GZDoom Validación Externa]
-        LMP --> DSDA
-        BEAM --> WS
-        WEB --> COLAB
-    end
+### 2. Abrir Estudio Web 3D Sincronizado por SSE (`http://127.0.0.1:8080`)
+```bash
+node server_tas.mjs
+# O también: node doomforge.mjs web
+```
+
+### 3. Comandos Unificados por Consola (`doomforge.mjs`)
+```bash
+# Afeitar récord humano DSDA en E1M1 (física Vanilla estricta, exporta .lmp v1.9)
+node doomforge.mjs shave --map=E1M1 --category=uv_speed --tas-mode=vanilla --iters=60
+
+# Afeitar demo UV-Max con combate preservando 100% Kills y 100% Secrets
+node doomforge.mjs shave --map=MAP02 --category=uv_max --tas-mode=vanilla --iters=60
+
+# Optimizar un Episodio completo de Doom 1 (E1M1..E1M9) o campaña de Doom II (MAP01..MAP11)
+node doomforge.mjs campaign --episode=1 --category=uv_speed --tas-mode=vanilla --iters=50
+node doomforge.mjs campaign --maps=MAP01..MAP11 --category=uv_speed --iters=50
+
+# Cosechar demos de expansiones (Plutonia / TNT) o registrar megawads de DSDA
+node doomforge.mjs harvest --wad=plutonia --map=MAP01 --category=uv_speed --human
+node doomforge.mjs harvest --add-wad=scythe --title="Scythe Megawad"
+
+# Inyectar trucos o editar rangos de tics desde CLI
+node doomforge.mjs edit-tics --map=E1M1 --trick=SR50_R --start=25 --end=70
+
+# Ejecutar la suite completa de verificación determinista
+node doomforge.mjs test
 ```
 
 ---
 
-## 🚀 Inicio Rápido y Modos de Ejecución
+## 🧠 Coach Opcional `gemini-decision-1` (`$0.00 CLP` Offline-First)
 
-### 1. Iniciar la Workstation Terminal 3-Paneles
-```bash
-Lanzar_Workstation_TAS.bat
-```
-O directamente con Node.js:
-```bash
-node tas_workstation.mjs
-```
-Despliega la consola interactiva de tres cuadrantes en vivo:
-- **Panel Superior Izquierdo**: Telemetría de tics, velocidad SR50, coordenadas de memoria FFI.
-- **Panel Superior Derecho**: Radar táctico ASCII y mapa de waypoints conquistados.
-- **Panel Inferior**: Registro de eventos, mutaciones evolutivas y flancos de botones.
+DoomForge AI funciona **100% offline a costo `$0`** de fábrica con su motor determinista local (`Offline Determinista $0`). Si opcionalmente defines `GEMINI_API_KEY`, `gemini_decision_coach.mjs` consulta **`gemini-decision-1`** mediante `@google/genai` (`httpOptions: { apiVersion: "v1beta" }`, `ai.decisions.create`) con 3 decisiones tipadas sin tokens de salida (`is_stuck_or_desync` `noul`, `best_macro` `choice`, `window_quality` `score`) y umbral `confidence >= 0.70`, volviendo automáticamente al modo offline si no hay llave o internet.
 
-### 2. Iniciar el Estudio Web Local ("El Mata-DSDA")
-```bash
-npm start
-```
-Abre tu navegador en `http://127.0.0.1:8080` para disfrutar del panel táctico interactivo con vista dual (320x200 Framebuffer + Radar Lidar Top-Down).
+## 📜 Licencia
 
-### 3. Ejecutar la Batería Completa de Pruebas (100% PASS)
-```bash
-npm test
-```
-Ejecuta `test_suite_all.mjs`, validando la alineación de memoria, auto-extracción BFS, reproducción de demos y el fast-skip de intermisión.
-
-### 4. Usar en Google Colab para Episodios Completos
-Abre el cuaderno interactivo `colab/Doom_TAS_IA_Cloud_Trainer.ipynb` en Google Colab para ejecutar entrenamientos masivos con el optimizador NEAT y Beam Search sobre todo el Episodio 1.
-
----
-
-## 📄 Licencia y Reconocimientos
-Proyecto bajo licencia GPL-2.0. Agradecimientos especiales a id Software, Chocolate Doom, la comunidad de speedrunning de Doom y a la trinchera de Colín.
+Distribuido bajo **GPL-2.0** (compatible con el código fuente oficial de Chocolate Doom / Doom v1.9). Utiliza tus propios archivos IWAD originales.

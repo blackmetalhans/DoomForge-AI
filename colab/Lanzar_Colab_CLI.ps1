@@ -7,7 +7,7 @@ Set-Location $RepoRoot
 
 $colabExe = Get-Command colab -ErrorAction SilentlyContinue
 if (-not $colabExe) {
-    Write-Host "❌ No se encontró 'colab' en el PATH. Instálalo o revisa C:\Users\Numpay\.local\bin\colab.exe" -ForegroundColor Red
+    Write-Host "❌ No se encontró 'colab' en el PATH. Instálalo o revisa %USERPROFILE%\.local\bin\colab.exe" -ForegroundColor Red
     exit 1
 }
 

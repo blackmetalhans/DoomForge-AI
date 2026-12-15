@@ -1,4 +1,8 @@
 @echo off
-call C:\Users\Numpay\emsdk\emsdk_env.bat
-cd /d C:\Users\Numpay\Desktop\Codes\Doom1-TAS-IA\build
+if defined EMSDK (
+    call "%EMSDK%\emsdk_env.bat"
+) else if exist "%USERPROFILE%\emsdk\emsdk_env.bat" (
+    call "%USERPROFILE%\emsdk\emsdk_env.bat"
+)
+cd /d "%~dp0build"
 ninja chocolate-doom
