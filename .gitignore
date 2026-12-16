@@ -24,6 +24,7 @@ assets/tnt.wad
 colab_out/
 legacy/
 build/
+src/chocolate-doom/
 HANDOFF_*.md
 best_neat_run.lmp
 beam_search_run.lmp
