@@ -7,7 +7,7 @@
 <meta name="description" content="Estudio TAS para Doom v1.9: shaver con conocimiento de PRNG, editor de tics XDRE, toma de control manual y coach gemini-decision-1 offline-first.">
 <meta property="og:title" content="DoomForge AI">
 <meta property="og:description" content="Estudio TAS determinista para Doom v1.9 sobre Chocolate Doom WASM.">
-<meta property="og:image" content="img/social_preview.jpg">
+<meta property="og:image" content="https://blackmetalhans.github.io/DoomForge-AI/img/social_preview.jpg">
 <meta name="theme-color" content="#0b101b">
 <link rel="icon" href="img/logo.png">
 <link rel="stylesheet" href="style.css">
@@ -39,8 +39,8 @@ node server_tas.mjs      # abre http://127.0.0.1:8080</code></pre>
   <div class="grid steps">
     <article class="card step"><img src="img/step1.jpg" alt="Cargar una demo" onerror="this.style.display='none'"><h3>Carga una demo</h3><p>Elige <code>E1M1</code> y la categoría <code>uv_speed</code>. Descarga una semilla humana de DSDA con el botón del archivo.</p></article>
     <article class="card step"><img src="img/step2.jpg" alt="Optimizar tics" onerror="this.style.display='none'"><h3>Auto-Optimizar (Shave)</h3><p>Pulsa <strong>⚡ Auto-Optimize</strong>. El shaver recorta tics desde la salida hacia atrás y conserva el PRNG.</p></article>
-    <article class="card step"><img src="img/step3.jpg" alt="Exportar" onerror="this.style.display='none'"><h3>Revisa en 3D</h3><p>Usa <kbd>Espacio</kbd>, <kbd>←</kbd>/<kbd>→</kbd> y <kbd>P</kbd> (modo Pro) para inspeccionar tic a tic.</p></article>
-    <article class="card step"><h3>Exporta el <code>.lmp</code></h3><p>En la pestaña <strong>4. Export</strong> verifica el formato v1.9 (<code>byte[0] == 109</code>) y guarda la demo.</p></article>
+    <article class="card step"><img src="img/step3.jpg" alt="Visor 3D interactivo de DoomForge AI" onerror="this.style.display='none'"><h3>Revisa en 3D</h3><p>Usa <kbd>Espacio</kbd>, <kbd>←</kbd>/<kbd>→</kbd> y <kbd>P</kbd> (modo Pro) para inspeccionar tic a tic.</p></article>
+    <article class="card step"><img src="img/viewer_3d.png" alt="Exportar demo .lmp v1.9" onerror="this.style.display='none'"><h3>Exporta el <code>.lmp</code></h3><p>En la pestaña <strong>4. Export</strong> verifica el formato v1.9 (<code>byte[0] == 109</code>) y guarda la demo.</p></article>
   </div>
 </div></section>
 
@@ -60,7 +60,7 @@ node server_tas.mjs      # abre http://127.0.0.1:8080</code></pre>
 <section id="compat"><div class="wrap">
   <h2>Matriz de compatibilidad</h2>
   <div class="filters"><label for="q" class="lead" style="margin:0;align-self:center">Filtrar:</label><input id="q" type="search" placeholder="doom2, plutonia, complevel…" aria-label="Filtrar tabla"></div>
-  <table id="tbl"><thead><tr><th>Elemento</th><th>Tipo</th><th>Estado</th><th>Notas</th></tr></thead><tbody>
+  <div class="tbl-wrap"><table id="tbl"><thead><tr><th>Elemento</th><th>Tipo</th><th>Estado</th><th>Notas</th></tr></thead><tbody>
     <tr><td>doom.wad / doom1.wad</td><td>IWAD</td><td class="ok">Soportado</td><td>E1M1–E4M9. Aporta tu propio archivo.</td></tr>
     <tr><td>doom2.wad</td><td>IWAD</td><td class="ok">Soportado</td><td>MAP01–MAP32.</td></tr>
     <tr><td>plutonia.wad / tnt.wad</td><td>IWAD</td><td class="warn">Vía DSDA</td><td>Botón <code>+WAD DSDA</code>.</td></tr>
@@ -68,7 +68,7 @@ node server_tas.mjs      # abre http://127.0.0.1:8080</code></pre>
     <tr><td>.lmp v1.9</td><td>Demo</td><td class="ok">Soportado</td><td>Primer byte 109.</td></tr>
     <tr><td>-complevel 2 / 3</td><td>Compatibilidad</td><td class="ok">Soportado</td><td>Doom v1.9 Vanilla.</td></tr>
     <tr><td>-complevel 9 (Boom)</td><td>Compatibilidad</td><td class="no">Verificación externa</td><td>Usa <code>dsda-doom.exe</code> (<code>DSDA_DOOM_EXE</code>).</td></tr>
-  </tbody></table>
+  </tbody></table></div>
 </div></section>
 
 <section id="coach"><div class="wrap">
@@ -85,7 +85,7 @@ node server_tas.mjs      # abre http://127.0.0.1:8080</code></pre>
 <footer><div class="wrap">
   DoomForge AI · GPL-2.0 · Trae tus propios IWAD ·
   <a href="https://github.com/blackmetalhans/DoomForge-AI">GitHub</a> ·
-  <a href="https://buymeacoffee.com/punkito">☕ Buy Me a Coffee</a>
+  <a href="https://buymeacoffee.com/punkito">☕ Invítame un café</a>
 </div></footer>
 
 <script>

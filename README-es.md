@@ -1,6 +1,6 @@
-# 🔥 DoomForge AI v4.0 (Español)
+# 🔥 DoomForge AI v4.5 (Español)
 
-> **Estudio Determinista de Nueva Generación para Speedrunning y TAS de Doom v1.9: Editor XDRE Tic-a-Tic, Toma de Control Manual en Vivo, Trucos Secretos y Neuroevolución WASM (`0` dependencias externas npm/pip · `$0.00 CLP` costo operativo).**
+> **Estudio Determinista de Nueva Generación para Speedrunning y TAS de Doom v1.9: Editor XDRE Tic-a-Tic, Toma de Control Manual en Vivo, Trucos Secretos y Neuroevolución WASM (`0` dependencias pip · 1 paquete npm opcional para el coach IA · `$0.00 CLP` costo operativo).**
 
 **[🇺🇸 Read English Documentation](./README.md)**
 
@@ -12,7 +12,7 @@
 
 Las herramientas clásicas para armar demos de Doom (como viejos builds de XDRE o editores hexadecimales a ciegas) obligaban a elegir entre editar tablas interminables sin ver la geometría del mapa o usar bots ciegos que giraban en círculos y rompían el `P_Random()` de los combates.
 
-**DoomForge AI v4.0** integra **Chocolate Doom v1.9 real compilado a WebAssembly (`complevel 2 / 3 / 4`, `byte[0] == 109`)** y se adapta a **todo tipo de jugador o creador de TAS**:
+**DoomForge AI v4.5** integra **Chocolate Doom v1.9 real compilado a WebAssembly (`complevel 2 / 3 / 4`, `byte[0] == 109`)** y se adapta a **todo tipo de jugador o creador de TAS**:
 
 1. **⚡ PRNG-Aware Human-Seed TAS Shaver (`doomforge.mjs shave`):**
    - Toma demos reales de `dsdarchive.com`, guarda snapshots instantáneos del heap WASM de 64 MB (`0 GC`) y recorta tics desde el switch de salida hacia atrás (`Tail-First -> Empalme de Puertas/Inercia -> Pulido de Micro-Ángulos`) sin desincronizar el `prndindex` (`0..255`) ni los monstruos.
@@ -62,7 +62,7 @@ Tanto la **App Nativa de Escritorio (`doomforge_applet.py`, `1180x660`)** como e
 ## 🚀 Inicio Rápido (Cero Dependencias Externas)
 
 ### Requisitos
-- **Node.js `>= 18`** (0 paquetes `npm` externos).
+- **Node.js `>= 18`** (1 paquete `npm` opcional `@google/genai` solo para el coach IA; todo lo demás funciona offline).
 - **Python `>= 3.9`** (`tkinter` estándar incluido; 0 paquetes `pip` externos).
 - **Tus IWADs originales:** Copia `doom1.wad` y/o `doom2.wad` (y opcionalmente `plutonia.wad` / `tnt.wad`) en `./assets/` o define `DOOMWADDIR`. *(Los `.wad` comerciales están protegidos en `.gitignore`).*
 

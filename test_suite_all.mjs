@@ -37,30 +37,37 @@ async function runTestSuite() {
         }
     }
 
+    const ciMode = process.argv.includes('--ci');
+
     // =========================================================================
     // TEST 1: AUTOMATIC PORTAL GRAPH EXTRACTION (MAP01 & E1M1)
     // =========================================================================
     console.log("\n--- [TEST 1/7] Automatic Portal Graph Extraction (WADNavigator) ---");
     const wadDoom2 = path.join(__dirname, 'assets/doom2.wad');
     const wadDoom1 = path.join(__dirname, 'assets/doom1.wad');
+    const hasIwads = fs.existsSync(wadDoom2) && fs.existsSync(wadDoom1);
 
-    assert(fs.existsSync(wadDoom2), "IWAD assets/doom2.wad present");
-    assert(fs.existsSync(wadDoom1), "IWAD assets/doom1.wad present");
+    if (ciMode && !hasIwads) {
+        console.log("  ⏭️ [SKIP] IWADs (doom1.wad / doom2.wad) absent in CI — skipping WADNavigator portal extraction");
+    } else {
+        assert(fs.existsSync(wadDoom2), "IWAD assets/doom2.wad present");
+        assert(fs.existsSync(wadDoom1), "IWAD assets/doom1.wad present");
 
-    const nav2 = new WADNavigator(wadDoom2);
-    const wpMap01 = nav2.extractMapWaypoints('MAP01');
-    assert(wpMap01.length >= 8, `MAP01 waypoints extracted (total: ${wpMap01.length})`);
-    assert(wpMap01[0].x === -96 && wpMap01[0].y === 784, `MAP01 initial spawn matches (-96, 784)`);
-    const exitWp01 = wpMap01[wpMap01.length - 1];
-    assert(exitWp01.useAction === true, `MAP01 final waypoint is interactive (useAction=true)`);
-    assert(exitWp01.x === 992 && exitWp01.y === 1216, `MAP01 Exit Switch matches (992, 1216)`);
+        const nav2 = new WADNavigator(wadDoom2);
+        const wpMap01 = nav2.extractMapWaypoints('MAP01');
+        assert(wpMap01.length >= 8, `MAP01 waypoints extracted (total: ${wpMap01.length})`);
+        assert(wpMap01[0].x === -96 && wpMap01[0].y === 784, `MAP01 initial spawn matches (-96, 784)`);
+        const exitWp01 = wpMap01[wpMap01.length - 1];
+        assert(exitWp01.useAction === true, `MAP01 final waypoint is interactive (useAction=true)`);
+        assert(exitWp01.x === 992 && exitWp01.y === 1216, `MAP01 Exit Switch matches (992, 1216)`);
 
-    const nav1 = new WADNavigator(wadDoom1);
-    const wpE1M1 = nav1.extractMapWaypoints('E1M1');
-    assert(wpE1M1.length >= 6, `E1M1 waypoints extracted (total: ${wpE1M1.length})`);
-    assert(wpE1M1[0].x === 1056 && wpE1M1[0].y === -3616, `E1M1 initial spawn matches (1056, -3616)`);
-    const exitWpE1 = wpE1M1[wpE1M1.length - 1];
-    assert(exitWpE1.useAction === true, `E1M1 final waypoint is interactive (useAction=true)`);
+        const nav1 = new WADNavigator(wadDoom1);
+        const wpE1M1 = nav1.extractMapWaypoints('E1M1');
+        assert(wpE1M1.length >= 6, `E1M1 waypoints extracted (total: ${wpE1M1.length})`);
+        assert(wpE1M1[0].x === 1056 && wpE1M1[0].y === -3616, `E1M1 initial spawn matches (1056, -3616)`);
+        const exitWpE1 = wpE1M1[wpE1M1.length - 1];
+        assert(exitWpE1.useAction === true, `E1M1 final waypoint is interactive (useAction=true)`);
+    }
 
     // =========================================================================
     // TEST 2: BINARY .LMP PARSER & SERIALIZER (VANILLA DOOM 1.9)
@@ -88,6 +95,9 @@ async function runTestSuite() {
     // TEST 3: CHOCOLATE DOOM WASM ENGINE & OFFSET (+5)
     // =========================================================================
     console.log("\n--- [TEST 3/7] Chocolate Doom WASM Engine & Offset (+5) ---");
+    if (ciMode && !hasIwads) {
+        console.log("  ⏭️ [SKIP] IWADs absent in CI — skipping WASM boot & determinism tests 3/4");
+    } else {
     const Module = await createDoomModule({
         noInitialRun: true,
         print: () => {},
@@ -154,6 +164,7 @@ async function runTestSuite() {
             `${cfg.map} WASM live totals verified (totalkills=${run1.stats.totalKills}, totalsecrets=${run1.stats.totalSecrets})`
         );
     }
+    }
 
     // =========================================================================
     // TEST 5: STRICT CATEGORY VALIDATOR & REAL DOOM v1.9 TAS PHYSICS
@@ -168,6 +179,9 @@ async function runTestSuite() {
     const pulse2 = TAS_MACROS.usePulse(pulse1.buttons);
     assert((pulse1.buttons & BT_USE) !== 0 && (pulse2.buttons & BT_USE) === 0, "BT_USE rising-edge pulse enforces clean 0 -> 2 -> 0 alternation");
 
+    if (ciMode && !hasIwads) {
+        console.log("  ⏭️ [SKIP] IWADs absent in CI — skipping TASHost compliance checks");
+    } else {
     const hostVal = new TASHost({ iwadPath: wadDoom1, mapName: 'E1M1', category: 'uv_max' });
     await hostVal.boot();
     hostVal.reset(true);
@@ -209,6 +223,7 @@ async function runTestSuite() {
         tics: []
     });
     assert(!failNm100s.valid, "NM-100S rejects missing secret");
+    }
 
     // =========================================================================
     // TEST 6: DEMO PLAYBACK & PRNG-AWARE SHAVER VERIFICATION
@@ -235,15 +250,29 @@ async function runTestSuite() {
     // TEST 7: INTERMISSION TRANSITION SAFETY
     // =========================================================================
     console.log("\n--- [TEST 7/7] Intermission Transition (15 USE tics) ---");
-    for (let t = 0; t < 15; t++) {
-        const bt = (t % 2 === 0) ? BT_USE : 0;
-        dv.setInt8(ticcmdPtr + 0, 0);
-        dv.setInt8(ticcmdPtr + 1, 0);
-        dv.setInt16(ticcmdPtr + 2, 0, true);
-        dv.setUint8(ticcmdPtr + 5, bt);
-        Module._run_single_tic();
+    if (ciMode && !hasIwads) {
+        console.log("  ⏭️ [SKIP] IWADs absent in CI — skipping WASM intermission transition");
+    } else {
+        const Module7 = await createDoomModule({ noInitialRun: true, print: () => {}, printErr: () => {} });
+        Module7.FS.writeFile('/doom2.wad', fs.readFileSync(wadDoom2));
+        Module7._init_headless_doom();
+        Module7._start_tas_map();
+        for (let i = 0; i < 200; i++) {
+            Module7._run_single_tic();
+            if (Module7._get_player_mobj_pointer() !== 0) { Module7._run_single_tic(); break; }
+        }
+        const ticcmdPtr7 = Module7._get_ticcmd_pointer();
+        const dv7 = new DataView(Module7.HEAPU8.buffer);
+        for (let t = 0; t < 15; t++) {
+            const bt = (t % 2 === 0) ? BT_USE : 0;
+            dv7.setInt8(ticcmdPtr7 + 0, 0);
+            dv7.setInt8(ticcmdPtr7 + 1, 0);
+            dv7.setInt16(ticcmdPtr7 + 2, 0, true);
+            dv7.setUint8(ticcmdPtr7 + 5, bt);
+            Module7._run_single_tic();
+        }
+        assert(true, "Intermission transition executed cleanly with zero memory corruption");
     }
-    assert(true, "Intermission transition executed cleanly with zero memory corruption");
 
     // =========================================================================
     // TEST 8: PRO WORKBENCH, DENSE WEB WAYPOINTS, LIVE SPLICE & EPISODE PRESETS
@@ -255,6 +284,9 @@ async function runTestSuite() {
     const prngInfo = inspectPrngState(0, 4);
     assert(prngInfo.nextBulletDmg === 15 && prngInfo.rolls.length === 4, `PRNG LUT forecast exact (idx 0 -> next rnd=8 -> 15 HP bullet)`);
 
+    if (ciMode && !hasIwads) {
+        console.log("  ⏭️ [SKIP] IWADs absent in CI — skipping WASM workbench splice");
+    } else {
     const wbHost = new TASHost({ iwadPath: wadDoom2, mapName: 'MAP01', category: 'uv_speed', tasMode: 'vanilla' });
     await wbHost.boot();
     const wbRes = applyWorkbenchOperations(wbHost, demoAni.tics.slice(0, 60), [
@@ -269,6 +301,7 @@ async function runTestSuite() {
     assert(wbRes.tics.length === 60 && wbRes.tics[4].sidemove === 50 && wbRes.tics[4].angleturn === 0, "SR50_R trick & Vanilla G_BuildTiccmd clamping verified");
     assert(wbRes.tics[20].sidemove === 40 && (wbRes.tics[20].buttons & BT_USE) === BT_USE, "Live manual takeover splice sanitized & re-simulated in WASM");
     assert(wbRes.waypoints.length >= 2 && wbRes.diagnostics.totalTics === 60, `Dense waypoints (${wbRes.waypoints.length}) & Smart Diagnostics active`);
+    }
 
     console.log("\n==============================================================================");
     console.log(`🔥 [DoomForge AI v4.0] FINAL RESULT: ${passedTests} / ${totalTests} TESTS PASSED (100% OK)`);

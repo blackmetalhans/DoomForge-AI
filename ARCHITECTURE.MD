@@ -95,5 +95,3 @@ dsda-doom.exe -iwad DOOM2.WAD -complevel 2 -timedemo map01_tas_ani.lmp -levelsta
    - HTTP/WASM server at `http://127.0.0.1:8080`.
    - Dual-screen visualization: 320x200 canvas + Top-Down Radar with Lidar lasers and learning trails.
    - 1-click execution, macro trigger buttons, and `.lmp` download.
-2. **Cloud Bridge (`colab/Doom_TAS_IA_Cloud_Trainer.ipynb`)**:
-   - Google Colab notebook for running long multi-episode NEAT evolution runs across full episodes (`E1M1`..`E1M8` or `MAP01`..`MAP11`).

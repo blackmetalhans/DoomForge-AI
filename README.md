@@ -13,7 +13,7 @@
 
 **[🇪🇸 Leer documentación en Español](./README-es.md)**
 
-> **Visor 3D con texturas, flats y colormap reales del WAD** (wad_textures.mjs):
+> **3D Viewer with real WAD textures, flats, and colormap** (wad_textures.mjs):
 >
 > ![E1M1 textured 3D view](./docs/img/viewer_3d.png)
 
@@ -25,7 +25,7 @@
 
 Traditional Doom TAS tools (like legacy XDRE builds or blind hex `.lmp` editors) force speedrunners to choose between tedious tic-by-tic table editing without route awareness or fragile black-box bots that spin in circles and desync Vanilla `P_Random()` combat.
 
-**DoomForge AI v4.0** unifies **real Chocolate Doom v1.9 compiled to WebAssembly (`complevel 2 / 3 / 4`, `byte[0] == 109`)** with **four workflows in one deterministic workstation**:
+**DoomForge AI v4.5** unifies **real Chocolate Doom v1.9 compiled to WebAssembly (`complevel 2 / 3 / 4`, `byte[0] == 109`)** with **four workflows in one deterministic workstation**:
 
 1. **⚡ PRNG-Aware Multi-Stage Human-Seed TAS Shaver (`doomforge.mjs shave`):**
    - Checkpoints 64 MB WASM linear memory (`0 GC` pre-allocated buffer) and shaves real human DSDA records backward from the exit switch (`Tail-First -> Momentum/Door Splice -> Micro-Angle Polish`), preserving downstream `prndindex` (`0..255` `rndtable` LUT) and monster combat!

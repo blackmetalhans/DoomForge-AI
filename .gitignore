@@ -26,6 +26,8 @@ legacy/
 build/
 src/chocolate-doom/
 HANDOFF_*.md
+.ROADMAP.md
+BITACORA_VIVA_TELEMETRIA.md
 best_neat_run.lmp
 beam_search_run.lmp
 colab_verified.lmp

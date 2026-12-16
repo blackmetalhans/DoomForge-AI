@@ -1,7 +1,7 @@
 {
   "name": "doomforge-ai",
-  "version": "4.0.0",
-  "description": "DoomForge AI v4.0 — Deterministic Vanilla Doom v1.9 Neuro-Evolution (NEAT) + RLfD Demo Distillation + PRNG-Aware Human-Seed TAS Shaver on Chocolate Doom WASM",
+  "version": "4.5.0",
+  "description": "DoomForge AI v4.5 — Deterministic Vanilla Doom v1.9 Neuro-Evolution (NEAT) + RLfD Demo Distillation + PRNG-Aware Human-Seed TAS Shaver on Chocolate Doom WASM",
   "type": "module",
   "main": "doomforge.mjs",
   "bin": {
@@ -17,6 +17,7 @@
     "episode1": "node episode1_doom1_runner.mjs --episode=1 --category=uv_speed --seed=human",
     "campaign": "node episode1_doom1_runner.mjs",
     "test": "node test_suite_all.mjs && node test_undo_redo.mjs && node test_shaver_v2.mjs",
+    "test:ci": "node test_suite_all.mjs --ci && node test_undo_redo.mjs",
     "start": "node doomforge.mjs"
   },
   "keywords": [
@@ -39,7 +40,7 @@
   "funding": { "type": "buymeacoffee", "url": "https://buymeacoffee.com/punkito" },
   "engines": { "node": ">=18" },
   "license": "GPL-2.0",
-  "dependencies": {
+  "optionalDependencies": {
     "@google/genai": "^3.9.0"
   }
 }

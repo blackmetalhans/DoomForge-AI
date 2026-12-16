@@ -17,8 +17,8 @@ const __dirname = path.dirname(__filename);
  * - Ultra-compact categorical bucket payload per demo window (no noisy raw numbers)
  * - Optional 1 low-res JPEG/PNG frame (~266 tokens)
  * - 5 atomic positive questions in 1 parallel call:
- *   1) `has_shave_opportunity` (noul)
- *   2) `lock_prng_combat` (noul)
+ *   1) `has_shave_opportunity` (bool)
+ *   2) `lock_prng_combat` (bool)
  *   3) `target_xdre_technique` (choice + "other")
  *   4) `shave_priority` (linear score: skip..wr_critical)
  *   5) `search_radius` (choice + "other")
