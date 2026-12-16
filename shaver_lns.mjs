@@ -1,5 +1,13 @@
-import { sanitizeTasTicCmd } from './tas_host.mjs';
-import { BT_USE, BT_ATTACK } from './tas_doom2_runner.mjs';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { TASHost, sanitizeTasTicCmd } from './tas_host.mjs';
+import { BT_USE, BT_ATTACK, parseLMP, exportLMP } from './tas_doom2_runner.mjs';
+import { resolveWadFile } from './tas_studio_engine.mjs';
+import { GeminiDecisionCoach } from './gemini_decision_coach.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 /**
  * ==============================================================================
@@ -145,9 +153,9 @@ function buildTailStitchBridge(host, prefixLen, prefixSuffix, targetState, tasMo
 
     const bridge = [];
     for (let b = 0; b < bridgeLen; b++) {
-        const curX = dv.getInt32(host.playerMobjPtr + 24, true) / 65536.0;
-        const curY = dv.getInt32(host.playerMobjPtr + 28, true) / 65536.0;
-        const curAngRaw = dv.getUint32(host.playerMobjPtr + 56, true);
+        const curX = dv.getInt32(host.playerMobjPtr + 12, true) / 65536.0;
+        const curY = dv.getInt32(host.playerMobjPtr + 16, true) / 65536.0;
+        const curAngRaw = dv.getUint32(host.playerMobjPtr + 32, true);
         const curDeg = (curAngRaw / 4294967296.0) * 360.0;
 
         const dx = targetState.x - curX;
@@ -200,10 +208,11 @@ export function runShaverLNS(host, baseTics, options = {}) {
         skill: host.demoHeader.skill,
         episode: host.episode,
         map: host.mapNum,
-        respawn: host.demoHeader.respawn,
+        respawn: host.demoHeader.respawn ?? host.demoHeader.respawnparm,
         nomonsters: host.demoHeader.nomonsters,
         preserveSpawnedMonsters: !host.demoHeader.nomonsters
     } : null);
+    const targetMapNum = headerOverrides?.map ?? host.mapNum;
 
     let bestTics = baseTics.map(t => ({
         forwardmove: t.forwardmove || 0,
@@ -294,7 +303,7 @@ export function runShaverLNS(host, baseTics, options = {}) {
 
             const gs = host.module._get_gamestate();
             const curMap = host.module._get_gamemap();
-            if (gs === 1 || gs === 2 || curMap !== host.mapNum) {
+            if (gs === 1 || gs === 2 || curMap !== targetMapNum) {
                 const totalTics = prefixLen + j + 1;
                 const finalStats = host.getPlayerStats();
                 const fullCandidate = prefixTics.concat(suffixTics.slice(0, j + 1));
@@ -637,4 +646,168 @@ export function runShaverLNS(host, baseTics, options = {}) {
         tics: bestTics,
         telemetry
     };
+}
+
+export function inferMapFromHeader(header, wadHint = '') {
+    const w = String(wadHint || '').toLowerCase();
+    const ep = Number(header?.episode || 1);
+    const mp = Number(header?.map || 1);
+    if (!w.includes('doom2') && !w.includes('plutonia') && !w.includes('tnt') && ep >= 1 && ep <= 5 && mp >= 1 && mp <= 9) {
+        return `E${ep}M${mp}`;
+    }
+    return `MAP${String(mp).padStart(2, '0')}`;
+}
+
+export function normalizeCategoryArg(rawCat, header = null) {
+    if (!rawCat) {
+        if (header?.nomonsters) return 'nomo';
+        if (Number(header?.skill) === 4) return 'nm_speed';
+        return 'uv_speed';
+    }
+    const clean = String(rawCat).trim().toLowerCase().replace(/[\s-]+/g, '_');
+    const aliases = {
+        uvspeed: 'uv_speed',
+        uv_speed: 'uv_speed',
+        uvmax: 'uv_max',
+        uv_max: 'uv_max',
+        nmspeed: 'nm_speed',
+        nm_speed: 'nm_speed',
+        nm100s: 'nm100s',
+        pacifist: 'pacifist',
+        uv_pacifist: 'pacifist',
+        tyson: 'tyson',
+        uv_tyson: 'tyson',
+        uvfast: 'uv_fast',
+        uv_fast: 'uv_fast',
+        nomo: 'nomo',
+        no_monsters: 'nomo',
+        any_pct: 'any_pct',
+        nightmare: 'nightmare'
+    };
+    return aliases[clean] || clean;
+}
+
+function parseCliFlag(argv, name, fallback = '') {
+    for (let i = 0; i < argv.length; i++) {
+        const a = argv[i];
+        if (a.startsWith(`--${name}=`)) return a.split('=').slice(1).join('=');
+        if (a === `--${name}` && i + 1 < argv.length && !argv[i + 1].startsWith('--')) return argv[i + 1];
+    }
+    return fallback;
+}
+
+async function runCli() {
+    const argv = process.argv.slice(2);
+    if (argv.includes('--help') || argv.includes('-h')) {
+        console.log('Usage: node shaver_lns.mjs --lmp <path.lmp> [--map E1Mx] [--category UV-Speed|NoMo|Pacifist] [--wad doom1] [--tas-mode vanilla|unrestricted] [--iters 60] [--out <out.lmp>] [--summary <out.json>]');
+        return;
+    }
+    const lmpPath = parseCliFlag(argv, 'lmp', parseCliFlag(argv, 'demo-file', ''));
+    if (!lmpPath || !fs.existsSync(lmpPath)) {
+        throw new Error(`Missing or non-existent --lmp file: "${lmpPath}"`);
+    }
+    const parsed = parseLMP(lmpPath);
+    const wadHint = parseCliFlag(argv, 'wad', '');
+    const mapArg = parseCliFlag(argv, 'map', '');
+    const mapName = (mapArg || inferMapFromHeader(parsed.header, wadHint)).toUpperCase();
+    const category = normalizeCategoryArg(parseCliFlag(argv, 'category', ''), parsed.header);
+    const tasMode = parseCliFlag(argv, 'tas-mode', 'vanilla').toLowerCase() === 'unrestricted' ? 'unrestricted' : 'vanilla';
+    const iterations = Math.max(5, parseInt(parseCliFlag(argv, 'iters', '60'), 10) || 60);
+    const iwadPath = path.resolve(parseCliFlag(argv, 'iwad', resolveWadFile(wadHint, mapName)));
+
+    const host = new TASHost({
+        iwadPath,
+        mapName,
+        category,
+        tasMode,
+        maxTicksPerEpisode: Math.max(35 * 180, parsed.tics.length + 35 * 10)
+    });
+    await host.boot();
+
+    const headerOverrides = {
+        skill: parsed.header.skill,
+        episode: mapName.startsWith('E') ? parseInt(mapName[1], 10) : (parsed.header.episode || 1),
+        map: mapName.startsWith('E') ? parseInt(mapName[3], 10) : (parseInt(mapName.slice(3), 10) || parsed.header.map || 1),
+        respawn: parsed.header.respawnparm ?? parsed.header.respawn,
+        nomonsters: parsed.header.nomonsters,
+        preserveSpawnedMonsters: !parsed.header.nomonsters
+    };
+
+    const baseReplay = host.replayTicSequence(parsed.tics, { recordTrace: true, headerOverrides, enforceTasMode: 'unrestricted' });
+    if (!baseReplay.exited) {
+        throw new Error(`Demo ${path.basename(lmpPath)} did not exit on ${mapName} (tics=${parsed.tics.length}, deadTic=${baseReplay.deadTic})`);
+    }
+
+    const segs = segmentDemoTrace(baseReplay.trace, parsed.tics, category);
+    const coach = new GeminiDecisionCoach({ enabled: false });
+    const triage = await coach.triageSegmentsBatch(segs, { map: mapName, category, forceOffline: true });
+
+    const res = runShaverLNS(host, parsed.tics, {
+        tasMode,
+        iterations,
+        coachDirectives: triage.directives,
+        headerOverrides
+    });
+
+    const r1 = host.replayTicSequence(res.tics, { recordTrace: false, headerOverrides });
+    const r2 = host.replayTicSequence(res.tics, { recordTrace: false, headerOverrides });
+    const parityOk = r1.exited && r2.exited &&
+        r1.exitTic === r2.exitTic &&
+        r1.endFixedX === r2.endFixedX &&
+        r1.endFixedY === r2.endFixedY &&
+        r1.endAngleBam === r2.endAngleBam &&
+        r1.prndIndex === r2.prndIndex;
+
+    const outPath = parseCliFlag(argv, 'out', '');
+    if (outPath) {
+        fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+        exportLMP(res.tics, path.resolve(outPath), {
+            skill: headerOverrides.skill,
+            episode: headerOverrides.episode,
+            map: headerOverrides.map,
+            respawn: headerOverrides.respawn ? 1 : 0,
+            fast: parsed.header.fastparm ? 1 : 0,
+            nomonsters: headerOverrides.nomonsters ? 1 : 0
+        });
+    }
+
+    const summary = {
+        ok: Boolean(parityOk && res.compliance?.valid),
+        map: mapName,
+        category,
+        tasMode,
+        headerDetected: {
+            version: parsed.header.version,
+            skill: parsed.header.skill,
+            episode: parsed.header.episode,
+            map: parsed.header.map,
+            nomonsters: parsed.header.nomonsters
+        },
+        baselineTics: res.startExitTics,
+        shavedTics: res.finalExitTics,
+        savedTics: res.savedTics,
+        savedSeconds: +(res.savedTics / 35).toFixed(2),
+        parityOk,
+        complianceValid: Boolean(res.compliance?.valid),
+        complianceReasons: res.compliance?.reasons || [],
+        candidatesTested: res.stageBreakdown?.candidatesTested || 0,
+        stageBreakdown: res.stageBreakdown,
+        outLmp: outPath ? path.resolve(outPath) : null
+    };
+
+    const summaryPath = parseCliFlag(argv, 'summary', '');
+    if (summaryPath) {
+        fs.mkdirSync(path.dirname(path.resolve(summaryPath)), { recursive: true });
+        fs.writeFileSync(path.resolve(summaryPath), JSON.stringify(summary, null, 2));
+    }
+
+    console.log(JSON.stringify(summary, null, 2));
+    if (!summary.ok) process.exit(1);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+    runCli().catch(err => {
+        console.error('[shaver_lns] Error:', err.message || err);
+        process.exit(1);
+    });
 }

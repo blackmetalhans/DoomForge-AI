@@ -38,7 +38,7 @@ export function isPureSpeedCategory(category = 'uv_speed') {
 export const DECISION_QUESTIONS_SCHEMA = {
     has_shave_opportunity: {
         type: 'noul',
-        instructions: 'Based on the categorical telemetry buckets of this Doom v1.9 TAS window, is there a realistic opportunity to shave at least 1 tic via localized XDRE input optimization without breaking the route?'
+        instructions: 'Based on the categorical telemetry buckets of this Doom v1.9 TAS window (including sr50_opportunity and tic_waste_profile), is there a realistic opportunity to shave at least 1 tic via localized XDRE input optimization without breaking the route?'
     },
     lock_prng_combat: {
         type: 'noul',
@@ -46,14 +46,14 @@ export const DECISION_QUESTIONS_SCHEMA = {
     },
     target_xdre_technique: {
         type: 'choice',
-        instructions: 'Select the single most effective Doom v1.9 XDRE micro-optimization technique to apply in this window given the speed, wall alignment, door/gap, and turn efficiency buckets.',
+        instructions: 'Select the single most effective Doom v1.9 XDRE micro-optimization technique to apply in this window given the speed (SR40~21.3 u/t, SR50~23.6 u/t, wallrun>28 u/t), sr50_opportunity, tic_waste_profile, wall alignment, door/gap, and turn efficiency buckets.',
         criteria: {
-            sr50_straight_optimize: 'Open corridor or sub-optimal speed where enforcing pure SR50 forward+strafe acceleration shaves tics.',
-            wallrun_north_east: 'Player is aligned along a north or east orthogonal wall candidate where wallrunning increases velocity.',
+            sr50_straight_optimize: 'Open corridor, sub-SR50 straightaway, or unstrafe movement where enforcing pure SR50 (MF50+SL/SR50, zero turn) shaves tics.',
+            wallrun_north_east: 'Player is aligned along a north or east orthogonal wall candidate where wallrunning doubles velocity (>28 u/t).',
             glide_32u_squeeze: 'Player is approaching a 32-unit narrow gap candidate requiring micro-step alignment and squeeze brute-forcing.',
-            door_use_timing: 'Player is approaching a door or exit switch where earlier rising-edge BT_USE timing shaves waiting tics.',
-            corner_tighten: 'Turn efficiency shows micro_wobble or overturn where tightening the corner arc and removing wobble shaves tics.',
-            momentum_preserve: 'Speed is already near_sr50 or sr50_max with clean turns; preserve momentum and avoid disruptive mutations.',
+            door_use_timing: 'Player is approaching a door or exit switch (or waiting at a door) where earlier rising-edge BT_USE timing shaves waiting tics.',
+            corner_tighten: 'Turn efficiency shows micro_wobble, overturn, or turn_clamped_sr40 where compressing turns into 1-2 sharp tics + SR50 shaves tics.',
+            momentum_preserve: 'Speed is already optimal_sr50 or wallrun_boost with clean turns and zero waste; preserve momentum and avoid disruptive mutations.',
             other: 'None of the above techniques cleanly fit this window or insufficient signal.'
         }
     },
@@ -67,7 +67,7 @@ export const DECISION_QUESTIONS_SCHEMA = {
         instructions: 'Select the optimal tic search radius for localized brute-force mutation around this anchor window.',
         criteria: {
             tight_3_tics: 'High-precision micro-adjustment (door use-tic, 32u glide, or PRNG-sensitive edge) needing a tight 3-tic radius.',
-            medium_8_tics: 'Standard corner tightening, wobble removal, or short SR50 burst needing an 8-tic radius.',
+            medium_8_tics: 'Standard corner tightening, wobble removal, wall-bonk recovery, or short SR50 burst needing an 8-tic radius.',
             wide_15_tics: 'Long open straightaway or sustained wallrun segment benefiting from a wider 15-tic optimization window.',
             other: 'Window should be skipped or requires an unconventional radius outside these buckets.'
         }
@@ -352,23 +352,34 @@ export function buildWindowBuckets(windowInfo = {}) {
             wall_alignment: windowInfo.wall_alignment,
             door_or_gap_bucket: windowInfo.door_or_gap_bucket,
             prng_combat_state: windowInfo.prng_combat_state || 'static',
-            turn_efficiency: windowInfo.turn_efficiency || 'clean'
+            turn_efficiency: windowInfo.turn_efficiency || 'clean',
+            sr50_opportunity: windowInfo.sr50_opportunity || (windowInfo.speed_bucket === 'sr50_max' ? 'optimal_sr50' : 'sub_sr50_straight'),
+            tic_waste_profile: windowInfo.tic_waste_profile || (windowInfo.door_or_gap_bucket === 'door_approach' ? 'door_wait' : 'clean')
         };
     }
 
     const traceSlice = Array.isArray(windowInfo.traceSlice) ? windowInfo.traceSlice : [];
     const ticSlice = Array.isArray(windowInfo.ticSlice) ? windowInfo.ticSlice : [];
 
-    // 1. speed_bucket: stopped | sub_sr40 | sr40 | near_sr50 | sr50_max
+    // 1. speed_bucket calibrated to Vanilla Doom v1.9 physics:
+    //    walk~8.3 u/t, run~16.67 u/t, SR40~21.34 u/t, SR50~23.57 u/t, wallrun>28 u/t
     let avgSpeed = Number(windowInfo.avgSpeed ?? windowInfo.speed ?? 0);
+    let wallBonkCount = Number(windowInfo.wallBonkTics || 0);
     if (traceSlice.length > 0 && !Number.isFinite(windowInfo.avgSpeed)) {
         avgSpeed = traceSlice.reduce((s, t) => s + Number(t.speed || 0), 0) / traceSlice.length;
     }
+    if (traceSlice.length >= 2) {
+        for (let i = 1; i < traceSlice.length; i++) {
+            const prevSpd = Number(traceSlice[i - 1].speed || 0);
+            const curSpd = Number(traceSlice[i].speed || 0);
+            if (prevSpd >= 12.0 && (prevSpd - curSpd) >= 4.5) wallBonkCount++;
+        }
+    }
     let speed_bucket = 'sr40';
-    if (avgSpeed < 1.5) speed_bucket = 'stopped';
-    else if (avgSpeed < 12.5) speed_bucket = 'sub_sr40';
-    else if (avgSpeed < 15.8) speed_bucket = 'sr40';
-    else if (avgSpeed < 18.2) speed_bucket = 'near_sr50';
+    if (avgSpeed < 2.0) speed_bucket = 'stopped';
+    else if (avgSpeed < 14.5) speed_bucket = 'sub_sr40';
+    else if (avgSpeed < 19.5) speed_bucket = 'sr40';
+    else if (avgSpeed < 22.4) speed_bucket = 'near_sr50';
     else speed_bucket = 'sr50_max';
 
     // 2. wall_alignment: north_wallrun_candidate | east_wallrun_candidate | open_space
@@ -438,6 +449,30 @@ export function buildWindowBuckets(windowInfo = {}) {
         turn_efficiency = 'micro_wobble';
     }
 
+    // 6. sr50_opportunity & tic_waste_profile (Vanilla v1.9 movement physics diagnostics)
+    let turnClampedSr40Tics = 0;
+    let unstrafeTics = 0;
+    let idleTics = 0;
+    for (const t of ticSlice) {
+        const fm = Math.abs(Number(t.forwardmove || 0));
+        const sm = Math.abs(Number(t.sidemove || 0));
+        const turn = Math.abs(Number(t.angleturn || 0));
+        if (fm === 0 && sm === 0) idleTics++;
+        else if (fm >= 40 && sm === 0) unstrafeTics++;
+        else if (fm >= 40 && sm >= 40 && turn > 0) turnClampedSr40Tics++;
+    }
+
+    let sr50_opportunity = 'optimal_sr50';
+    if (avgSpeed >= 27.5) sr50_opportunity = 'wallrun_boost';
+    else if (speed_bucket === 'stopped' || wallBonkCount >= 2 || idleTics >= 2) sr50_opportunity = 'idle_or_bonk';
+    else if (turnClampedSr40Tics >= 2) sr50_opportunity = 'turn_clamped_sr40';
+    else if (speed_bucket !== 'sr50_max' || unstrafeTics >= 2) sr50_opportunity = 'sub_sr50_straight';
+
+    let tic_waste_profile = 'clean';
+    if (door_or_gap_bucket === 'door_approach' && avgSpeed < 10.0) tic_waste_profile = 'door_wait';
+    else if (turn_efficiency !== 'clean' || wallBonkCount >= 2) tic_waste_profile = 'wobble_drag';
+    else if (unstrafeTics >= 2 || idleTics >= 2) tic_waste_profile = 'unstrafe_straight';
+
     return {
         map: String(windowInfo.map || 'E1M1'),
         category: String(windowInfo.category || 'uv_speed'),
@@ -445,7 +480,9 @@ export function buildWindowBuckets(windowInfo = {}) {
         wall_alignment,
         door_or_gap_bucket,
         prng_combat_state,
-        turn_efficiency
+        turn_efficiency,
+        sr50_opportunity,
+        tic_waste_profile
     };
 }
 
@@ -552,7 +589,10 @@ export class GeminiDecisionCoach {
         this.confidenceThreshold = options.confidenceThreshold ?? DECISION_CONFIDENCE_THRESHOLD;
         this._aiClient = options.client || null;
         this._clientsBySlot = new Map();
+        this._decisionCache = new Map();
+        this._decisionCacheMax = options.cacheMax ?? 256;
         this.totalCalls = 0;
+        this.cacheHits = 0;
         this.totalInputTokens = 0;
         this.totalOutputTokens = 0;
         this.liveCalls = 0;
@@ -641,6 +681,16 @@ export class GeminiDecisionCoach {
             options.mimeType || 'image/jpeg'
         );
 
+        // Zero-token LRU cache for identical categorical bucket signatures (when no frame image is attached)
+        const cacheKey = (!options.frameBase64 && !options.bypassCache)
+            ? JSON.stringify(fallback.buckets)
+            : null;
+        if (cacheKey && this._decisionCache.has(cacheKey)) {
+            this.cacheHits++;
+            const cached = this._decisionCache.get(cacheKey);
+            return { ...cached, cacheHit: true, latencyMs: 0, inputTokens: 0 };
+        }
+
         let lastErr = null;
         const t0 = Date.now();
         for (const slot of orderedSlots) {
@@ -706,7 +756,7 @@ export class GeminiDecisionCoach {
                     ? radAns.choice
                     : fallback.searchRadius;
 
-                return {
+                const outObj = {
                     source: 'gemini-decision-1',
                     model: 'gemini-decision-1',
                     keySlot: { index: slot.index, label: slot.label, masked: slot.masked },
@@ -756,6 +806,14 @@ export class GeminiDecisionCoach {
                         }
                     }
                 };
+                if (cacheKey) {
+                    if (this._decisionCache.size >= this._decisionCacheMax) {
+                        const firstKey = this._decisionCache.keys().next().value;
+                        this._decisionCache.delete(firstKey);
+                    }
+                    this._decisionCache.set(cacheKey, outObj);
+                }
+                return outObj;
             } catch (err) {
                 lastErr = err;
                 // Rotate to next key in pool on 429 / quota / auth / transient error
@@ -836,9 +894,10 @@ export class GeminiDecisionCoach {
             type: s.type,
             len: s.length,
             avgSpd: s.avgSpeed,
-            subSr50: s.subSr50Tics,
+            sr50GapPct: s.length > 0 ? Math.round(((s.subSr50Tics || 0) / s.length) * 100) : 0,
             prndDelta: s.prndChanges,
-            use: s.useCount
+            use: s.useCount,
+            failedOps: Array.isArray(s.failedOps) ? s.failedOps : undefined
         }));
 
         const questions = {};
@@ -898,12 +957,23 @@ export class GeminiDecisionCoach {
                     const op = (opAns && Number(opAns.confidence ?? 0) >= this.confidenceThreshold && opAns.choice)
                         ? opAns.choice
                         : fb.operator;
+                    let secondaryOperator = null;
+                    if (opAns?.probabilities && typeof opAns.probabilities === 'object') {
+                        const ranked = Object.entries(opAns.probabilities)
+                            .filter(([k]) => k !== op && k !== 'skip')
+                            .sort((a, b) => Number(b[1]) - Number(a[1]));
+                        if (ranked.length > 0 && Number(ranked[0][1]) >= 0.12) {
+                            secondaryOperator = ranked[0][0];
+                        }
+                    }
                     const prioScore = (prAns && Number(prAns.confidence ?? 0) >= this.confidenceThreshold)
                         ? Number(prAns.score ?? fb.priorityScore)
                         : fb.priorityScore;
                     directives.set(s.id, {
                         segmentId: s.id,
                         operator: op,
+                        secondaryOperator,
+                        confidence: Number(opAns?.confidence ?? 0),
                         priorityScore: prioScore,
                         priorityLabel: _scoreNumberToLabel(prioScore),
                         source: 'gemini-decision-1'

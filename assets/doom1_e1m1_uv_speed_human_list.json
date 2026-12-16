@@ -1,0 +1,122 @@
+[
+  {
+    "map": "E1M1",
+    "wad": "c:\\users\\numpay\\desktop\\codes\\doom1-tas-ia\\assets\\doom1",
+    "category": "uv_speed",
+    "dsdaCategory": "UV Speed",
+    "complevel": 2,
+    "players": [
+      "Napsalm"
+    ],
+    "time": "0:00.51",
+    "tas": false,
+    "engine": "DSDA-Doom v0.27.5cl3",
+    "sourceZip": "https://www.dsdarchive.com/files/demos/crossa/87939/crossa11-051.zip",
+    "lmpName": "crossa11-051.lmp",
+    "bytes": 586,
+    "estimatedTics": 143,
+    "headerSkill": 3,
+    "headerEpisode": 1,
+    "headerMap": 1,
+    "headerRespawn": 0,
+    "headerFast": 0,
+    "headerNoMonsters": 0,
+    "lmpPath": "c:\\users\\numpay\\desktop\\codes\\doom1-tas-ia\\assets\\doom1_e1m1_uv_speed_human_0.lmp"
+  },
+  {
+    "map": "E1M1",
+    "wad": "c:\\users\\numpay\\desktop\\codes\\doom1-tas-ia\\assets\\doom1",
+    "category": "uv_speed",
+    "dsdaCategory": "UV Speed",
+    "complevel": 2,
+    "players": [
+      "Teedre"
+    ],
+    "time": "0:00.57",
+    "tas": false,
+    "engine": "DSDA-Doom v0.24.2cl3",
+    "sourceZip": "https://www.dsdarchive.com/files/demos/crossa/73956/cross11p0057.zip",
+    "lmpName": "cross11p0057.lmp",
+    "bytes": 429,
+    "estimatedTics": 103,
+    "headerSkill": 3,
+    "headerEpisode": 1,
+    "headerMap": 1,
+    "headerRespawn": 0,
+    "headerFast": 0,
+    "headerNoMonsters": 0,
+    "lmpPath": "c:\\users\\numpay\\desktop\\codes\\doom1-tas-ia\\assets\\doom1_e1m1_uv_speed_human_1.lmp"
+  },
+  {
+    "map": "E1M1",
+    "wad": "c:\\users\\numpay\\desktop\\codes\\doom1-tas-ia\\assets\\doom1",
+    "category": "uv_speed",
+    "dsdaCategory": "UV Speed",
+    "complevel": 2,
+    "players": [
+      "Napsalm"
+    ],
+    "time": "0:01.20",
+    "tas": false,
+    "engine": "DSDA-Doom v0.27.5cl3",
+    "sourceZip": "https://www.dsdarchive.com/files/demos/bfgdemo/92829/bfgdemo11p120.zip",
+    "lmpName": "bfgdemo11p120.lmp",
+    "bytes": 716,
+    "estimatedTics": 175,
+    "headerSkill": 3,
+    "headerEpisode": 1,
+    "headerMap": 1,
+    "headerRespawn": 0,
+    "headerFast": 0,
+    "headerNoMonsters": 0,
+    "lmpPath": "c:\\users\\numpay\\desktop\\codes\\doom1-tas-ia\\assets\\doom1_e1m1_uv_speed_human_2.lmp"
+  },
+  {
+    "map": "E1M1",
+    "wad": "c:\\users\\numpay\\desktop\\codes\\doom1-tas-ia\\assets\\doom1",
+    "category": "uv_speed",
+    "dsdaCategory": "UV Speed",
+    "complevel": 2,
+    "players": [
+      "4shockblast"
+    ],
+    "time": "0:01.26",
+    "tas": false,
+    "engine": "PRBoom v2.5.1.4cl3",
+    "sourceZip": "https://www.dsdarchive.com/files/demos/bfgdemo/6237/bfgdemo11p126.zip",
+    "lmpName": "bfgd11p126.lmp",
+    "bytes": 706,
+    "estimatedTics": 173,
+    "headerSkill": 3,
+    "headerEpisode": 1,
+    "headerMap": 1,
+    "headerRespawn": 0,
+    "headerFast": 0,
+    "headerNoMonsters": 0,
+    "lmpPath": "c:\\users\\numpay\\desktop\\codes\\doom1-tas-ia\\assets\\doom1_e1m1_uv_speed_human_3.lmp"
+  },
+  {
+    "map": "E1M1",
+    "wad": "c:\\users\\numpay\\desktop\\codes\\doom1-tas-ia\\assets\\doom1",
+    "category": "uv_speed",
+    "dsdaCategory": "UV Speed",
+    "complevel": 2,
+    "players": [
+      "Scorpius"
+    ],
+    "time": "0:02.23",
+    "tas": false,
+    "engine": "PRBoom v2.5.1.4cl3",
+    "sourceZip": "https://www.dsdarchive.com/files/demos/origwad/47353/orig-223.zip",
+    "lmpName": "orig-223.lmp",
+    "bytes": 1238,
+    "estimatedTics": 306,
+    "headerSkill": 3,
+    "headerEpisode": 1,
+    "headerMap": 1,
+    "headerRespawn": 0,
+    "headerFast": 0,
+    "headerNoMonsters": 0,
+    "lmpPath": "c:\\users\\numpay\\desktop\\codes\\doom1-tas-ia\\assets\\doom1_e1m1_uv_speed_human_4.lmp"
+  }
+]

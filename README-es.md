@@ -16,7 +16,7 @@ Las herramientas clásicas para armar demos de Doom (como viejos builds de XDRE 
 
 1. **⚡ PRNG-Aware Human-Seed TAS Shaver (`doomforge.mjs shave`):**
    - Toma demos reales de `dsdarchive.com`, guarda snapshots instantáneos del heap WASM de 64 MB (`0 GC`) y recorta tics desde el switch de salida hacia atrás (`Tail-First -> Empalme de Puertas/Inercia -> Pulido de Micro-Ángulos`) sin desincronizar el `prndindex` (`0..255`) ni los monstruos.
-   - **Resultados verificados:** `E1M1 UV-Speed` recortado de **`317 -> 315 tics` (`8.99s`, sub-9s!)**; `MAP02 UV-Max` recortado de **`1946 -> 1943 tics`** conservando **`90/90 Kills` y `1/1 Secret`**.
+   - **Resultados verificados:** `E1M2 UV-Speed` semilla humana real de DSDA (`e1m2-021.lmp` por `depr4vity`) recortada de **`769 -> 758 tics` (`-11 tics / -0.31s`, `21.97s -> 21.66s`, `run1 === run2`, `compliance.valid: true`)**; `E1M1 UV-Speed` **`317 -> 315 tics` (`8.99s`)**; `MAP02 UV-Max` **`1946 -> 1943 tics`** (`90/90 Kills` y `1/1 Secret`).
 2. **🎛️ Editor Manual Estilo XDRE + Fuerza Bruta Local en WASM:**
    - Tabla tic a tic en vivo (`Tic | FWD | SIDE | TURN | BTN | Velocidad | X,Y | PRND Daño Siguiente`) para artesanos de tics hechos a mano, con edición por rangos, inserción/borrado de tics, `Undo/Redo`, Savestates instantáneos y botón **`🔬 Brute-Force Ventana [A..B]`** que resuelve puertas y curvas cerradas en `<30ms`.
 3. **🕹️ Toma de Control Manual en Vivo ("Tomar el Volante unos Segundos"):**

@@ -29,7 +29,7 @@ Traditional Doom TAS tools (like legacy XDRE builds or blind hex `.lmp` editors)
 
 1. **⚡ PRNG-Aware Multi-Stage Human-Seed TAS Shaver (`doomforge.mjs shave`):**
    - Checkpoints 64 MB WASM linear memory (`0 GC` pre-allocated buffer) and shaves real human DSDA records backward from the exit switch (`Tail-First -> Momentum/Door Splice -> Micro-Angle Polish`), preserving downstream `prndindex` (`0..255` `rndtable` LUT) and monster combat!
-   - **Verified benchmarks:** `E1M1 UV-Speed` human demo shaved **`317 -> 315 tics` (`8.99s` sub-9s!)**; `MAP02 UV-Max` combat demo shaved **`1946 -> 1943 tics`** with **`90/90 Kills` & `1/1 Secret`** intact.
+   - **Verified benchmarks:** `E1M2 UV-Speed` DSDA human seed (`e1m2-021.lmp` by `depr4vity`) shaved **`769 -> 758 tics` (`-11 tics / -0.31s`, `21.97s -> 21.66s`, `run1 === run2`, `compliance.valid: true`)**; `E1M1 UV-Speed` **`317 -> 315 tics` (`8.99s`)**; `MAP02 UV-Max` **`1946 -> 1943 tics`** (`90/90 Kills` & `1/1 Secret`).
 2. **🎛️ XDRE-Style Manual Tic Crafter + Local Window WASM Brute-Forcer:**
    - Full tic-by-tic inspector (`Tic | FWD | SIDE | TURN | BTN | Speed | X,Y | PRND Next Hit Damage`) with range editing, tic insert/delete, `Undo/Redo`, instant WASM Savestate Bookmarks, and **`🔬 Brute-Force Window [A..B]`** to solve tight door clearances or corner arcs in `<30ms`.
 3. **🕹️ Live Manual Takeover ("Take the Wheel for N Seconds"):**

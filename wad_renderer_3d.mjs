@@ -353,7 +353,7 @@ export function estimateFloorZ(scene, px, py) {
     return floorZ;
 }
 
-function drawMiniText(rgbBuf, width, height, x, y, text, color = [235, 245, 255], scale = 1) {
+export function drawMiniText(rgbBuf, width, height, x, y, text, color = [235, 245, 255], scale = 1) {
     const str = String(text || '').toUpperCase();
     let cx = x;
     for (let i = 0; i < str.length; i++) {
@@ -381,7 +381,7 @@ function drawMiniText(rgbBuf, width, height, x, y, text, color = [235, 245, 255]
     }
 }
 
-function fillRectAlpha(rgbBuf, width, height, x0, y0, w, h, rgb, alpha = 0.75) {
+export function fillRectAlpha(rgbBuf, width, height, x0, y0, w, h, rgb, alpha = 0.75) {
     const xEnd = Math.min(width, x0 + w);
     const yEnd = Math.min(height, y0 + h);
     const inv = 1 - alpha;

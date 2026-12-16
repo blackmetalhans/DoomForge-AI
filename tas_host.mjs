@@ -453,7 +453,11 @@ export class TASHost {
         const effectiveSkill = headerOverrides?.skill !== undefined ? headerOverrides.skill : this.skill;
         const effectiveEp = headerOverrides?.episode !== undefined ? headerOverrides.episode : this.episode;
         const effectiveMap = headerOverrides?.map !== undefined ? headerOverrides.map : this.mapNum;
-        const wantRespawn = headerOverrides?.respawn !== undefined ? Boolean(headerOverrides.respawn) : Boolean(this.category.respawn || effectiveSkill === 4);
+        const wantRespawn = headerOverrides?.respawn !== undefined
+            ? Boolean(headerOverrides.respawn)
+            : (headerOverrides?.respawnparm !== undefined
+                ? Boolean(headerOverrides.respawnparm)
+                : Boolean(this.category.respawn || effectiveSkill === 4));
 
         if (typeof this.module._start_tas_episode_map === 'function') {
             this.module._start_tas_episode_map(effectiveSkill, effectiveEp, effectiveMap);
@@ -652,7 +656,7 @@ export class TASHost {
             skill: parsed.header.skill,
             episode: this.episode,
             map: this.mapNum,
-            respawn: parsed.header.respawn,
+            respawn: parsed.header.respawn ?? parsed.header.respawnparm,
             nomonsters: parsed.header.nomonsters,
             preserveSpawnedMonsters: !parsed.header.nomonsters
         });

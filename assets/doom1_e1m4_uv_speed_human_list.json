@@ -1,0 +1,26 @@
+[
+  {
+    "map": "E1M4",
+    "wad": "c:\\users\\numpay\\desktop\\codes\\doom1-tas-ia\\assets\\doom1",
+    "category": "uv_speed",
+    "dsdaCategory": "UV Speed",
+    "complevel": 2,
+    "players": [
+      "Napsalm"
+    ],
+    "time": "0:08.94",
+    "tas": false,
+    "engine": "DSDA-Doom v0.26.2cl3",
+    "sourceZip": "https://www.dsdarchive.com/files/demos/wadpak1a/83012/wadpak1a14-894.zip",
+    "lmpName": "wadpak1a14-894.lmp",
+    "bytes": 3569,
+    "estimatedTics": 888,
+    "headerSkill": 3,
+    "headerEpisode": 1,
+    "headerMap": 4,
+    "headerRespawn": 0,
+    "headerFast": 0,
+    "headerNoMonsters": 0,
+    "lmpPath": "c:\\users\\numpay\\desktop\\codes\\doom1-tas-ia\\assets\\doom1_e1m4_uv_speed_human_0.lmp"
+  }
+]

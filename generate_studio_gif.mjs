@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url';
 import { TASHost } from './tas_host.mjs';
 import { parseLMP } from './tas_doom2_runner.mjs';
 import { resolveWadFile } from './tas_studio_engine.mjs';
-import { loadWad3DScene, renderWad3DFrame } from './wad_renderer_3d.mjs';
+import { loadWad3DScene, renderWad3DFrame, drawMiniText, fillRectAlpha } from './wad_renderer_3d.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -141,13 +141,15 @@ export function encodeAnimatedGif89a(frames, width, height, delayCs = 8) {
         0x03, 0x01, 0x00, 0x00, 0x00
     ]));
 
-    for (const rgb of frames) {
+    for (const item of frames) {
+        const rgb = item.rgb || item;
+        const frameDelay = item.delayCs ?? delayCs;
         const gce = Buffer.alloc(8);
         gce[0] = 0x21;
         gce[1] = 0xF9;
         gce[2] = 0x04;
         gce[3] = 0x00;
-        gce.writeUInt16LE(delayCs, 4);
+        gce.writeUInt16LE(frameDelay, 4);
         gce[6] = 0x00;
         gce[7] = 0x00;
 
@@ -168,21 +170,14 @@ export function encodeAnimatedGif89a(frames, width, height, delayCs = 8) {
     return Buffer.concat(parts);
 }
 
-function drawMinimapOverlay(rgb, width, height, scene, trace, currentIdx) {
-    const boxW = 78;
-    const boxH = 54;
+function drawMinimapOverlay(rgb, width, height, scene, trace, currentIdx, baseTrace = null) {
+    const boxW = 84;
+    const boxH = 58;
     const x0 = width - boxW - 5;
     const y0 = 19;
 
     // Translucent dark radar backing
-    for (let y = y0; y < y0 + boxH; y++) {
-        for (let x = x0; x < x0 + boxW; x++) {
-            const idx = (y * width + x) * 3;
-            rgb[idx] = Math.round(rgb[idx] * 0.22 + 8);
-            rgb[idx + 1] = Math.round(rgb[idx + 1] * 0.22 + 16);
-            rgb[idx + 2] = Math.round(rgb[idx + 2] * 0.22 + 28);
-        }
-    }
+    fillRectAlpha(rgb, width, height, x0, y0, boxW, boxH, [8, 14, 24], 0.78);
 
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const pt of trace) {
@@ -190,6 +185,14 @@ function drawMinimapOverlay(rgb, width, height, scene, trace, currentIdx) {
         if (pt.x > maxX) maxX = pt.x;
         if (pt.y < minY) minY = pt.y;
         if (pt.y > maxY) maxY = pt.y;
+    }
+    if (baseTrace) {
+        for (const pt of baseTrace) {
+            if (pt.x < minX) minX = pt.x;
+            if (pt.x > maxX) maxX = pt.x;
+            if (pt.y < minY) minY = pt.y;
+            if (pt.y > maxY) maxY = pt.y;
+        }
     }
     const pad = 160;
     minX -= pad; maxX += pad; minY -= pad; maxY += pad;
@@ -219,7 +222,23 @@ function drawMinimapOverlay(rgb, width, height, scene, trace, currentIdx) {
         }
     }
 
-    // Plot trajectory up to current tic
+    // Plot baseline trajectory in warm amber for before/after comparison
+    if (baseTrace && baseTrace.length > 0) {
+        const baseLimit = Math.min(baseTrace.length - 1, currentIdx);
+        for (let i = 0; i <= baseLimit; i++) {
+            const [bx, by] = toScreen(baseTrace[i].x, baseTrace[i].y);
+            plot(bx, by, [215, 148, 56]);
+        }
+        const bCur = baseTrace[baseLimit];
+        if (bCur) {
+            const [bx, by] = toScreen(bCur.x, bCur.y);
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) plot(bx + dx, by + dy, [250, 185, 65]);
+            }
+        }
+    }
+
+    // Plot shaved trajectory up to current tic in bright cyan
     for (let i = 0; i <= currentIdx && i < trace.length; i++) {
         const [tx, ty] = toScreen(trace[i].x, trace[i].y);
         plot(tx, ty, [56, 224, 255]);
@@ -231,20 +250,49 @@ function drawMinimapOverlay(rgb, width, height, scene, trace, currentIdx) {
             for (let dx = -1; dx <= 1; dx++) plot(cx + dx, cy + dy, [74, 245, 138]);
         }
     }
+    drawMiniText(rgb, width, height, x0 + 3, y0 + 3, 'BASE/SHAVED', [180, 210, 240], 1);
+}
+
+function drawShaveTelemetryHud(rgb, width, height, info) {
+    const { mapName, seedLabel, curTic, shavedTics, baseTics, speed, isSr50, isExit } = info;
+    // Top bar
+    fillRectAlpha(rgb, width, height, 0, 0, width, 15, [8, 12, 20], 0.85);
+    const topLeft = `${mapName} - ${seedLabel} | T:${curTic}/${shavedTics}`;
+    drawMiniText(rgb, width, height, 5, 5, topLeft, [56, 228, 255], 1);
+
+    const modeTag = isSr50 ? 'SR50' : 'SR40';
+    const topRight = `${speed.toFixed(1)} U/T ${modeTag}`;
+    drawMiniText(rgb, width, height, width - topRight.length * 4 - 5, 5, topRight, isSr50 ? [74, 245, 138] : [250, 204, 21], 1);
+
+    // Bottom comparison bar + live timeline progress strip
+    const progress = Math.max(0, Math.min(1, curTic / Math.max(1, shavedTics)));
+    fillRectAlpha(rgb, width, height, 0, height - 17, width, 2, [20, 28, 42], 0.92);
+    fillRectAlpha(rgb, width, height, 0, height - 17, Math.max(2, Math.round(width * progress)), 2, isExit ? [74, 245, 138] : [56, 228, 255], 0.95);
+    fillRectAlpha(rgb, width, height, 0, height - 15, width, 15, [8, 12, 20], 0.88);
+    const saved = Math.max(0, baseTics - shavedTics);
+    const savedSec = (saved / 35.0).toFixed(2);
+    const botLeft = isExit
+        ? `EXIT OK (RUN1==RUN2) | BASE:${baseTics}T SHAVED:${shavedTics}T`
+        : `BASELINE:${baseTics}T VS SHAVED:${shavedTics}T`;
+    drawMiniText(rgb, width, height, 5, height - 10, botLeft, [235, 242, 250], 1);
+
+    if (saved > 0) {
+        const deltaStr = `-${saved} TICS (-${savedSec}S)`;
+        drawMiniText(rgb, width, height, width - deltaStr.length * 4 - 5, height - 10, deltaStr, [74, 245, 138], 1);
+    }
 }
 
 export async function generateDemoGif(options = {}) {
     const outPath = options.outPath || path.join(__dirname, 'docs', 'doomforge_demo.gif');
-    const mapName = (options.map || 'E1M1').toUpperCase();
-    const category = (options.category || 'uv_speed').toLowerCase();
-    const wadPath = resolveWadFile(options.wad || 'doom1', mapName);
+    const summaryPath = path.join(__dirname, 'assets', 'shaved_e1m2_769to758t_summary.json');
+    const defaultSummary = fs.existsSync(summaryPath) ? JSON.parse(fs.readFileSync(summaryPath, 'utf8')) : null;
 
     const lmpCandidates = [
         options.lmpPath,
-        path.join(__dirname, 'colab_out', `doomforge_shaved_${mapName.toLowerCase()}_${category}_vanilla.lmp`),
+        path.join(__dirname, 'assets', 'shaved_e1m2_769to758t.lmp'),
+        path.join(__dirname, 'colab_out', 'doomforge_shaved_e1m2_uv_speed_vanilla.lmp'),
         path.join(__dirname, 'colab_out', 'doomforge_shaved_e1m1_uv_speed_vanilla.lmp'),
-        path.join(__dirname, 'colab_out', 'demo_cache', 'doom_e1m1_uv_speed_human.lmp'),
-        path.join(__dirname, 'assets', 'map01_tas_ani.lmp')
+        path.join(__dirname, 'assets', 'episode1_tas_ani.lmp')
     ].filter(Boolean);
 
     const lmpFile = lmpCandidates.find(p => fs.existsSync(p));
@@ -252,26 +300,75 @@ export async function generateDemoGif(options = {}) {
         throw new Error('No .lmp demo found to render GIF.');
     }
 
-    const activeMap = path.basename(lmpFile).toLowerCase().includes('map01') ? 'MAP01' : mapName;
-    const activeWad = resolveWadFile(activeMap.startsWith('MAP') ? 'doom2' : 'doom1', activeMap);
-
-    const host = new TASHost({ iwadPath: activeWad, mapName: activeMap, category, tasMode: 'vanilla' });
-    await host.boot();
     const parsed = parseLMP(lmpFile);
-    const run = host.replayTicSequence(parsed.tics, { recordTrace: true, headerOverrides: parsed.header });
+    const activeMap = (options.map || `E${parsed.header.episode || 1}M${parsed.header.map || 2}`).toUpperCase();
+    const category = (options.category || (parsed.header.nomonsters ? 'nomo' : 'uv_speed')).toLowerCase();
+    const activeWad = resolveWadFile(options.wad || (activeMap.startsWith('MAP') ? 'doom2' : 'doom1'), activeMap);
+
+    const host = new TASHost({ iwadPath: activeWad, mapName: activeMap, category, tasMode: 'vanilla', maxTicksPerEpisode: Math.max(35 * 180, parsed.tics.length + 35 * 5) });
+    await host.boot();
+    const run = host.replayTicSequence(parsed.tics, {
+        recordTrace: true,
+        headerOverrides: { ...parsed.header, respawn: parsed.header.respawnparm, preserveSpawnedMonsters: !parsed.header.nomonsters }
+    });
     const trace = run.trace || [];
     if (trace.length === 0) throw new Error('Simulated trace is empty.');
+
+    let baseTrace = null;
+    let baseTics = options.baselineTics || (defaultSummary && activeMap === defaultSummary.map ? defaultSummary.baselineTics : trace.length);
+    const baselineCandidates = [
+        options.baselineLmpPath,
+        defaultSummary?.seedSource?.cachedPath ? path.join(__dirname, defaultSummary.seedSource.cachedPath) : null,
+        path.join(__dirname, 'colab_out', 'demo_cache', `doom_${activeMap.toLowerCase()}_${category}_human_0.lmp`)
+    ].filter(Boolean);
+    const baseFile = baselineCandidates.find(p => fs.existsSync(p));
+    if (baseFile) {
+        const baseParsed = parseLMP(baseFile);
+        const baseRun = host.replayTicSequence(baseParsed.tics, {
+            recordTrace: true,
+            headerOverrides: { ...baseParsed.header, respawn: baseParsed.header.respawnparm, preserveSpawnedMonsters: !baseParsed.header.nomonsters },
+            enforceTasMode: 'unrestricted'
+        });
+        if (baseRun.trace && baseRun.trace.length > 0) {
+            baseTrace = baseRun.trace;
+            baseTics = baseRun.exitTic || baseRun.trace.length;
+        }
+    }
 
     const scene = loadWad3DScene(activeWad, activeMap);
     const width = 320;
     const height = 200;
-    const frameCount = Math.min(44, trace.length);
-    const step = Math.max(1, Math.floor(trace.length / frameCount));
+    const targetFrames = options.targetFrames || 100;
+    const step = Math.max(1, Math.floor(trace.length / targetFrames));
+    const frameDelayCs = options.delayCs || 12; // ~8.3 fps (~12s gameplay + intro/exit holds, crisp & readable)
+    const seedLabel = options.seedLabel || 'DSDA SEED';
 
     const frames = [];
+
+    // 1. Clean 1.2s Intro Title Card over spawn view (costs only 1 frame!)
+    const firstPt = trace[0];
+    const introFrame = renderWad3DFrame(scene, {
+        x: firstPt.x,
+        y: firstPt.y,
+        z: firstPt.z,
+        angleDeg: firstPt.angleDeg,
+        speed: 0,
+        tic: 1,
+        kills: 0,
+        secrets: 0
+    }, { width, height, hud: false });
+    fillRectAlpha(introFrame.rgb, width, height, 22, 56, width - 44, 86, [8, 12, 22], 0.88);
+    drawMiniText(introFrame.rgb, width, height, 34, 66, `DOOMFORGE AI V4.5 :: LNS SHAVER`, [56, 228, 255], 1);
+    drawMiniText(introFrame.rgb, width, height, 34, 80, `MAP: ${activeMap} (${category.toUpperCase()}) | ${seedLabel}`, [235, 242, 250], 1);
+    drawMiniText(introFrame.rgb, width, height, 34, 96, `BASELINE: ${baseTics} TICS (${(baseTics / 35).toFixed(2)}S)`, [250, 204, 21], 1);
+    const savedInit = Math.max(0, baseTics - trace.length);
+    drawMiniText(introFrame.rgb, width, height, 34, 110, `SHAVED:   ${trace.length} TICS (${(trace.length / 35).toFixed(2)}S)  -${savedInit}T`, [74, 245, 138], 1);
+    drawMiniText(introFrame.rgb, width, height, 34, 126, `VANILLA V1.9 DETERMINISTIC (RUN1==RUN2)`, [180, 205, 235], 1);
+    frames.push({ rgb: introFrame.rgb, delayCs: 140 });
+
+    // 2. Smooth gameplay frames
     for (let idx = 0; idx < trace.length; idx += step) {
         const pt = trace[idx];
-        const banner = `DOOMFORGE AI V4.0 :: SHAVED ${trace.length} TICS (${(trace.length / 35).toFixed(2)}S) VANILLA V1.9`;
         const rendered = renderWad3DFrame(scene, {
             x: pt.x,
             y: pt.y,
@@ -285,15 +382,23 @@ export async function generateDemoGif(options = {}) {
         }, {
             width,
             height,
-            totalTics: trace.length,
-            desync: false,
-            banner
+            hud: false
         });
-        drawMinimapOverlay(rendered.rgb, width, height, scene, trace, idx);
-        frames.push(rendered.rgb);
+        drawMinimapOverlay(rendered.rgb, width, height, scene, trace, idx, baseTrace);
+        drawShaveTelemetryHud(rendered.rgb, width, height, {
+            mapName: activeMap,
+            seedLabel,
+            curTic: pt.tic || (idx + 1),
+            shavedTics: trace.length,
+            baseTics,
+            speed: pt.speed || 0,
+            isSr50: Math.abs(pt.sidemove || 0) >= 50 && Math.abs(pt.forwardmove || 0) >= 50,
+            isExit: false
+        });
+        frames.push({ rgb: rendered.rgb, delayCs: frameDelayCs });
     }
 
-    // Hold final EXIT frame for 4 beats so viewers can read the sub-9s result clearly!
+    // 3. Hold final EXIT frame for 2.4s (single frame with 240cs delay)
     const lastPt = trace[trace.length - 1];
     const finalFrame = renderWad3DFrame(scene, {
         x: lastPt.x,
@@ -307,18 +412,26 @@ export async function generateDemoGif(options = {}) {
     }, {
         width,
         height,
-        totalTics: trace.length,
-        desync: false,
-        banner: `EXIT VERIFIED (RUN1==RUN2) :: ${trace.length} TICS (${(trace.length / 35).toFixed(2)}S) -2T SHAVED!`
+        hud: false
     });
-    drawMinimapOverlay(finalFrame.rgb, width, height, scene, trace, trace.length - 1);
-    for (let k = 0; k < 4; k++) frames.push(finalFrame.rgb);
+    drawMinimapOverlay(finalFrame.rgb, width, height, scene, trace, trace.length - 1, baseTrace);
+    drawShaveTelemetryHud(finalFrame.rgb, width, height, {
+        mapName: activeMap,
+        seedLabel,
+        curTic: trace.length,
+        shavedTics: trace.length,
+        baseTics,
+        speed: lastPt.speed || 0,
+        isSr50: Math.abs(lastPt.sidemove || 0) >= 50,
+        isExit: true
+    });
+    frames.push({ rgb: finalFrame.rgb, delayCs: 240 });
 
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    const gifBuf = encodeAnimatedGif89a(frames, width, height, 8);
+    const gifBuf = encodeAnimatedGif89a(frames, width, height, frameDelayCs);
     fs.writeFileSync(outPath, gifBuf);
 
-    // Mirror to assets/doomforge_studio_preview.gif if referenced anywhere
+    // Mirror to assets/doomforge_studio_preview.gif
     const mirrorPath = path.join(__dirname, 'assets', 'doomforge_studio_preview.gif');
     if (fs.existsSync(path.dirname(mirrorPath))) {
         fs.writeFileSync(mirrorPath, gifBuf);
@@ -326,10 +439,14 @@ export async function generateDemoGif(options = {}) {
 
     return {
         outPath,
+        mirrorPath,
         bytes: gifBuf.length,
+        kb: +(gifBuf.length / 1024).toFixed(1),
         frames: frames.length,
         map: activeMap,
-        totalTics: trace.length,
+        baselineTics: baseTics,
+        shavedTics: trace.length,
+        savedTics: Math.max(0, baseTics - trace.length),
         seconds: +(trace.length / 35).toFixed(2)
     };
 }

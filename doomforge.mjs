@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { TASHost, SPEEDRUN_CATEGORIES } from './tas_host.mjs';
 import { evolveDemoTrajectory, evolveDemoTrajectoryWithCoach, runTraining } from './train_neat.mjs';
 import { loadGeminiEnvSilently, getCoachStatus } from './gemini_decision_coach.mjs';
+import { listAvailableSeeds, buildAutoTasSeed } from './tas_seed_builder.mjs';
 import { runDoom1Episode1 } from './episode1_doom1_runner.mjs';
 import { exportLMP, parseLMP } from './tas_doom2_runner.mjs';
 import {
@@ -49,6 +50,9 @@ Commands:
              Options: --wad=plutonia --map=MAP01 --category=uv_max --human --add-wad=<slug>
   verify     Verify deterministic run1==run2, PRNG forecast & diagnostics of any .lmp
              Options: --map=E1M1 --category=uv_speed --demo-file=<path.lmp>
+  seeds      List all ready-to-use .lmp TAS seeds in ./assets
+  build-tas  Auto-build a Vanilla v1.9 TAS seed from scratch (WADNavigator + SR50 + gemini-decision-1)
+             Options: --map=E1M1 --category=nomo --coach=decision|local --no-shave --out=<out.lmp>
   applet     Launch native Tkinter desktop TAS Studio (XDRE table + Live Manual Takeover)
   web        Launch 3D Web Studio server on http://127.0.0.1:8080
   test       Run full automated verification suite
@@ -68,14 +72,28 @@ function writeLiveStateSnapshot(outDir, payload) {
 
 async function cmdShave(restArgs) {
     loadGeminiEnvSilently();
-    const mapName = (getOpt(restArgs, 'map', 'E1M1')).toUpperCase();
+    let demoFile = getOpt(restArgs, 'demo-file', '') || getOpt(restArgs, 'lmp', '');
     const wadSlug = getOpt(restArgs, 'wad', '');
-    const category = (getOpt(restArgs, 'category', 'uv_speed')).toLowerCase();
+    let mapOpt = getOpt(restArgs, 'map', '');
+    let catOpt = getOpt(restArgs, 'category', '');
+    if (demoFile && fs.existsSync(demoFile) && (!mapOpt || !catOpt)) {
+        const hdr = parseLMP(demoFile).header;
+        if (!mapOpt) {
+            const w = wadSlug.toLowerCase();
+            mapOpt = (!w.includes('doom2') && !w.includes('plutonia') && !w.includes('tnt') && hdr.episode >= 1 && hdr.episode <= 5 && hdr.map >= 1 && hdr.map <= 9)
+                ? `E${hdr.episode}M${hdr.map}`
+                : `MAP${String(hdr.map || 1).padStart(2, '0')}`;
+        }
+        if (!catOpt) {
+            catOpt = hdr.nomonsters ? 'nomo' : (hdr.skill === 4 ? 'nm_speed' : 'uv_speed');
+        }
+    }
+    const mapName = (mapOpt || 'E1M1').toUpperCase();
+    const category = (catOpt || 'uv_speed').toLowerCase().replace(/[\s-]+/g, '_');
     const tasMode = (getOpt(restArgs, 'tas-mode', 'vanilla')).toLowerCase() === 'unrestricted' ? 'unrestricted' : 'vanilla';
     const coachMode = (getOpt(restArgs, 'coach', 'local')).toLowerCase();
     const iters = parseInt(getOpt(restArgs, 'iters', '60'), 10);
     const iwad = path.resolve(getOpt(restArgs, 'iwad', resolveWadFile(wadSlug, mapName)));
-    let demoFile = getOpt(restArgs, 'demo-file', '');
     const outDir = path.resolve(getOpt(restArgs, 'out-dir', path.join(__dirname, 'colab_out')));
     fs.mkdirSync(outDir, { recursive: true });
 
@@ -347,13 +365,33 @@ async function main() {
         await runDoom1Episode1();
     } else if (cmd === 'verify') {
         await cmdVerify(rest);
+    } else if (cmd === 'seeds') {
+        const seeds = listAvailableSeeds();
+        console.log(JSON.stringify({ ok: true, count: seeds.length, seeds }, null, 2));
+    } else if (cmd === 'build-tas') {
+        loadGeminiEnvSilently();
+        const mapName = getOpt(rest, 'map', 'E1M1').toUpperCase();
+        const category = getOpt(rest, 'category', 'nomo').toLowerCase();
+        const coachMode = getOpt(rest, 'coach', 'decision').toLowerCase();
+        const tasMode = getOpt(rest, 'tas-mode', 'vanilla').toLowerCase();
+        const wad = getOpt(rest, 'wad', '');
+        const noShave = rest.includes('--no-shave');
+        const outPath = getOpt(rest, 'out', path.join(__dirname, 'assets', `auto_seed_${mapName.toLowerCase()}_${category}.lmp`));
+        const res = await buildAutoTasSeed({
+            mapName,
+            category,
+            coachMode,
+            tasMode,
+            wad,
+            shave: !noShave,
+            outPath
+        });
+        console.log(JSON.stringify(res, null, 2));
     } else if (cmd === 'harvest') {
         const out = execFileSync('python', [path.join(__dirname, 'dsda_harvester.py'), ...rest], { encoding: 'utf8', stdio: 'inherit' });
         if (out) console.log(out);
     } else if (cmd === 'applet') {
-        const appletScript = fs.existsSync(path.join(__dirname, 'doomforge_applet.py'))
-            ? 'doomforge_applet.py'
-            : 'legacy/mata_dsda_applet.py';
+        const appletScript = 'doomforge_applet.py';
         const child = spawn('python', [path.join(__dirname, appletScript), ...rest], { stdio: 'inherit' });
         child.on('exit', code => process.exit(code ?? 0));
     } else if (cmd === 'web') {

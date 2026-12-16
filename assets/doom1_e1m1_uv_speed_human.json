@@ -1,0 +1,24 @@
+{
+  "map": "E1M1",
+  "wad": "c:\\users\\numpay\\desktop\\codes\\doom1-tas-ia\\assets\\doom1",
+  "category": "uv_speed",
+  "dsdaCategory": "UV Speed",
+  "complevel": 2,
+  "players": [
+    "Napsalm"
+  ],
+  "time": "0:00.51",
+  "tas": false,
+  "engine": "DSDA-Doom v0.27.5cl3",
+  "sourceZip": "https://www.dsdarchive.com/files/demos/crossa/87939/crossa11-051.zip",
+  "lmpName": "crossa11-051.lmp",
+  "bytes": 586,
+  "estimatedTics": 143,
+  "headerSkill": 3,
+  "headerEpisode": 1,
+  "headerMap": 1,
+  "headerRespawn": 0,
+  "headerFast": 0,
+  "headerNoMonsters": 0,
+  "lmpPath": "c:\\users\\numpay\\desktop\\codes\\doom1-tas-ia\\assets\\doom1_e1m1_uv_speed_human_0.lmp"
+}

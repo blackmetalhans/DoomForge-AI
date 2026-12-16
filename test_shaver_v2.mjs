@@ -61,7 +61,9 @@ async function main() {
 
     if (hasRealExit) {
         ok(res.finalExitTics <= res.startExitTics, `LNS Shaver non-regressive (${res.startExitTics} -> ${res.finalExitTics}, saved=${res.savedTics})`);
-        ok(res.compliance && res.compliance.valid, `Category compliance valid: ${res.compliance?.reason}`);
+        const complianceValid = Boolean(res.compliance && res.compliance.valid);
+        const complianceDetail = res.compliance?.reasons?.length ? ` (${res.compliance.reasons.join(', ')})` : '';
+        ok(complianceValid, `Category compliance valid: ${complianceValid}${complianceDetail}`);
         ok(res.stageBreakdown && res.stageBreakdown.candidatesTested > 0, `Candidates tested: ${res.stageBreakdown?.candidatesTested}`);
     } else {
         ok(Array.isArray(res.tics) && res.tics.length > 0, `LNS Shaver returned valid tic array (${res.tics.length} tics)`);

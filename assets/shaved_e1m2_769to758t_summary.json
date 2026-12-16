@@ -1,0 +1,26 @@
+{
+  "map": "E1M2",
+  "mapTitle": "Nuclear Plant",
+  "wad": "doom",
+  "category": "uv_speed",
+  "tasMode": "vanilla",
+  "seedSource": {
+    "provider": "DSDA Archive",
+    "player": "depr4vity",
+    "dsdaTime": "0:21.94",
+    "sourceZip": "https://www.dsdarchive.com/files/demos/doom/47649/e1m2-021.zip",
+    "lmpName": "e1m2-021.lmp",
+    "cachedPath": "colab_out/demo_cache/doom_e1m2_uv_speed_human_0.lmp"
+  },
+  "shavedLmp": "assets/shaved_e1m2_769to758t.lmp",
+  "sha256": "07C2323037AFB1832BA3F24D5E751439C8E6ABCDCB300E56270F7B668BB185DE",
+  "baselineTics": 769,
+  "baselineSeconds": 21.97,
+  "shavedTics": 758,
+  "shavedSeconds": 21.66,
+  "savedTics": 11,
+  "savedSeconds": 0.31,
+  "candidatesTested": 430,
+  "parityOk": true,
+  "complianceValid": true
+}
