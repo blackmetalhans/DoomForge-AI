@@ -1,4 +1,4 @@
-# Architecture: Doom1-TAS-IA // The DSDA-Killer
+# Architecture: DoomForge-AI // The DSDA-Killer
 
 The core design philosophy is to bypass all IPC (Inter-Process Communication) and video-capture overhead. We execute the game engine synchronously as a WebAssembly module within the V8 JavaScript thread.
 

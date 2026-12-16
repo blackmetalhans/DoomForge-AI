@@ -2,7 +2,7 @@
 
 ![DoomForge AI Banner](./docs/img/hero.jpg)
 
-[![CI](https://github.com/blackmetalhans/Doom1-TAS-IA/actions/workflows/ci.yml/badge.svg)](https://github.com/blackmetalhans/Doom1-TAS-IA/actions/workflows/ci.yml)
+[![CI](https://github.com/blackmetalhans/DoomForge-AI/actions/workflows/ci.yml/badge.svg)](https://github.com/blackmetalhans/DoomForge-AI/actions/workflows/ci.yml)
 ![Tests](https://img.shields.io/badge/tests-46%2F46-brightgreen)
 ![Node](https://img.shields.io/badge/node-%E2%89%A518-339933?logo=node.js&logoColor=white)
 ![License](https://img.shields.io/badge/license-GPL--2.0-blue)

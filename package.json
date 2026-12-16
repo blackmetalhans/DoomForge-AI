@@ -33,9 +33,9 @@
     "reinforcement-learning"
   ],
   "author": "Hans Soriano",
-  "repository": { "type": "git", "url": "git+https://github.com/blackmetalhans/Doom1-TAS-IA.git" },
-  "bugs": { "url": "https://github.com/blackmetalhans/Doom1-TAS-IA/issues" },
-  "homepage": "https://blackmetalhans.github.io/Doom1-TAS-IA/",
+  "repository": { "type": "git", "url": "git+https://github.com/blackmetalhans/DoomForge-AI.git" },
+  "bugs": { "url": "https://github.com/blackmetalhans/DoomForge-AI/issues" },
+  "homepage": "https://blackmetalhans.github.io/DoomForge-AI/",
   "funding": { "type": "buymeacoffee", "url": "https://buymeacoffee.com/punkito" },
   "engines": { "node": ">=18" },
   "license": "GPL-2.0",
