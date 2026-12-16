@@ -1,168 +1,612 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { execFileSync } from 'child_process';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 /**
  * ==============================================================================
- * DoomForge AI v4.0 :: Official `gemini-decision-1` Coach (`gemini_decision_coach.mjs`)
+ * DoomForge AI v4.1 :: Official `gemini-decision-1` Coach (`gemini_decision_coach.mjs`)
  * ==============================================================================
- * Implements the official Gemini Decisions API contract (`@google/genai` >= 3.2.0,
- * `httpOptions: { apiVersion: "v1beta" }`, `ai.decisions.create(...)`):
- * - 0 output tokens, ~350ms latency, Free Tier (200 RPM / 10,000 req/day)
- * - Parallel typed questions (`noul`, `choice`, `score`) in a single pass
- * - Confidence gating (`confidence >= 0.70`)
- * - Automatic 100% deterministic $0 offline heuristic fallback when `GEMINI_API_KEY`
- *   is unset or network/endpoint is unreachable (never crashes the TAS!).
+ * Strict implementation of Gemini Decisions API Best Practices:
+ * - Model: `gemini-decision-1` | API Version: `v1beta` | `ai.decisions.create`
+ * - 0 output tokens, low latency, Free Tier ($0 CLP)
+ * - Ultra-compact categorical bucket payload per demo window (no noisy raw numbers)
+ * - Optional 1 low-res JPEG/PNG frame (~266 tokens)
+ * - 5 atomic positive questions in 1 parallel call:
+ *   1) `has_shave_opportunity` (noul)
+ *   2) `lock_prng_combat` (noul)
+ *   3) `target_xdre_technique` (choice + "other")
+ *   4) `shave_priority` (linear score: skip..wr_critical)
+ *   5) `search_radius` (choice + "other")
+ * - Confidence gating (`confidence >= 0.70`) with deterministic $0 offline fallback
+ * - Secure stdlib-only GEMINI_API_KEY loader (never prints or logs key)
  */
 
 export const DECISION_CONFIDENCE_THRESHOLD = 0.70;
+export const SHAVE_PRIORITY_LABELS = ['skip', 'low', 'medium', 'high', 'wr_critical'];
+export const COMBAT_PRNG_CATEGORIES = new Set(['uv_max', 'nm100s', 'tyson', 'uv_fast', 'uv_respawn']);
+export const SPEED_PURE_CATEGORIES = new Set(['uv_speed', 'nomo', 'nm_speed', 'pacifist']);
+
+export function isPureSpeedCategory(category = 'uv_speed') {
+    return SPEED_PURE_CATEGORIES.has(String(category || 'uv_speed').trim().toLowerCase());
+}
 
 export const DECISION_QUESTIONS_SCHEMA = {
-    is_stuck_or_desync: {
+    has_shave_opportunity: {
         type: 'noul',
-        instructions: 'Is the player stuck on geometry, oscillating, or drifting off-route?'
+        instructions: 'Based on the categorical telemetry buckets of this Doom v1.9 TAS window, is there a realistic opportunity to shave at least 1 tic via localized XDRE input optimization without breaking the route?'
     },
-    best_macro: {
+    lock_prng_combat: {
+        type: 'noul',
+        instructions: 'Given the `category` and `prng_combat_state` in the input: for combat/100% categories (uv_max, nm100s, tyson, uv_fast), return positive whenever combat or PRNG state is active so monster RNG and kills stay intact. For pure speed categories (uv_speed, nomo, nm_speed, pacifist), return positive ONLY if the window has critical damage/death or a door/enemy desync blocking passage; return negative on clean movement windows so SR50, turns, and wallruns can be shaved freely.'
+    },
+    target_xdre_technique: {
         type: 'choice',
-        instructions: 'Select the highest-value TAS maneuver for the next window.',
+        instructions: 'Select the single most effective Doom v1.9 XDRE micro-optimization technique to apply in this window given the speed, wall alignment, door/gap, and turn efficiency buckets.',
         criteria: {
-            keep_seed: 'Current human seed trajectory is optimal; keep refining.',
-            sr50_strafe: 'Open straightaway; apply SR50 acceleration.',
-            wallrun: 'Aligned along orthogonal wall; exploit wallrunning.',
-            door_boost: 'Approaching door/switch; align use-tic and momentum.',
-            glide_squeeze: 'Narrow gap/linedef; micro-step glide brute-force.',
-            combat_evade: 'High monster/projectile density; preserve health and PRNG.'
+            sr50_straight_optimize: 'Open corridor or sub-optimal speed where enforcing pure SR50 forward+strafe acceleration shaves tics.',
+            wallrun_north_east: 'Player is aligned along a north or east orthogonal wall candidate where wallrunning increases velocity.',
+            glide_32u_squeeze: 'Player is approaching a 32-unit narrow gap candidate requiring micro-step alignment and squeeze brute-forcing.',
+            door_use_timing: 'Player is approaching a door or exit switch where earlier rising-edge BT_USE timing shaves waiting tics.',
+            corner_tighten: 'Turn efficiency shows micro_wobble or overturn where tightening the corner arc and removing wobble shaves tics.',
+            momentum_preserve: 'Speed is already near_sr50 or sr50_max with clean turns; preserve momentum and avoid disruptive mutations.',
+            other: 'None of the above techniques cleanly fit this window or insufficient signal.'
         }
     },
-    window_quality: {
+    shave_priority: {
         type: 'score',
-        instructions: 'Rate the efficiency of this TAS segment from worst to WR-grade.',
-        criteria: ['broken_or_stuck', 'slow', 'solid', 'optimal', 'wr_shave_candidate']
+        instructions: 'Rate the expected TAS tic-shaving priority of brute-forcing this window on a linear scale from skip (0) to wr_critical (4).',
+        criteria: SHAVE_PRIORITY_LABELS
+    },
+    search_radius: {
+        type: 'choice',
+        instructions: 'Select the optimal tic search radius for localized brute-force mutation around this anchor window.',
+        criteria: {
+            tight_3_tics: 'High-precision micro-adjustment (door use-tic, 32u glide, or PRNG-sensitive edge) needing a tight 3-tic radius.',
+            medium_8_tics: 'Standard corner tightening, wobble removal, or short SR50 burst needing an 8-tic radius.',
+            wide_15_tics: 'Long open straightaway or sustained wallrun segment benefiting from a wider 15-tic optimization window.',
+            other: 'Window should be skipped or requires an unconventional radius outside these buckets.'
+        }
     }
 };
 
+let _cachedApiKey = null;
+let _cachedApiKeySource = 'none';
+let _cachedKeyPool = null; // Array<{ index, label, key, masked, source }>
+let _selectedKeyMode = 'auto_rotate'; // 'auto_rotate' | 'slot_0'..'slot_N'
+let _rrCursor = 0;
+let _liveStatusState = {
+    verifiedOnline: false,
+    lastHttpOk: false,
+    lastLatencyMs: null,
+    lastCheckedAt: null,
+    lastError: null,
+    activeSlotIndex: null,
+    activeSlotLabel: null
+};
+
+function _readWindowsUserEnvVar(varName) {
+    if (process.platform !== 'win32') return '';
+    try {
+        const out = execFileSync(
+            'powershell.exe',
+            [
+                '-NoProfile',
+                '-NonInteractive',
+                '-Command',
+                `[System.Environment]::GetEnvironmentVariable('${varName}', 'User')`
+            ],
+            { encoding: 'utf8', timeout: 2500, stdio: ['ignore', 'pipe', 'ignore'] }
+        );
+        return (out || '').trim();
+    } catch {
+        return '';
+    }
+}
+
+function _parseEnvFileForKey(filePath, varName = 'GEMINI_API_KEY') {
+    if (!fs.existsSync(filePath)) return '';
+    try {
+        const raw = fs.readFileSync(filePath, 'utf8');
+        const re = new RegExp(`^\\s*${varName}\\s*=\\s*["']?([^"'\\r\\n#]+)["']?`, 'm');
+        const m = raw.match(re);
+        return m && m[1] ? m[1].trim() : '';
+    } catch {
+        return '';
+    }
+}
+
+function _maskKey(key) {
+    if (!key) return null;
+    return key.length >= 10 ? `${key.slice(0, 4)}...${key.slice(-4)}` : 'SET';
+}
+
+function _parseEnvFileAllVars(filePath) {
+    const vars = {};
+    if (!fs.existsSync(filePath)) return vars;
+    try {
+        const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+        for (const line of raw.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (!trimmed || trimmed.startsWith('#')) continue;
+            const eq = trimmed.indexOf('=');
+            if (eq <= 0) continue;
+            const k = trimmed.slice(0, eq).trim();
+            const v = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+            if (k && v) vars[k] = v;
+        }
+    } catch {}
+    return vars;
+}
+
 /**
- * Discovers `GEMINI_API_KEY` cleanly from environment or local `.env` files
- * without ANY hardcoded personal path literals.
+ * Resolves the full pool of Gemini API keys (1..N) securely using stdlib only,
+ * without ever printing or logging any raw key.
+ * Supports:
+ * - GEMINI_API_KEY_1..N (+ optional GEMINI_API_KEY_1_LABEL..N)
+ * - GEMINI_API_KEYS (comma-separated)
+ * - GEMINI_API_KEY (single key)
+ * Order: process.env -> local `.env` in project root -> Windows User env var.
  */
-export function resolveGeminiApiKey() {
-    if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()) {
-        return process.env.GEMINI_API_KEY.trim();
+export function resolveGeminiKeyPool(options = {}) {
+    if (!options.forceReload && _cachedKeyPool !== null) {
+        return _cachedKeyPool;
     }
-    const envCandidates = [
-        path.resolve('./.env'),
-        path.join(os.homedir(), '.env')
+
+    const rootEnvCandidates = [
+        path.join(__dirname, '.env'),
+        path.resolve('./.env')
     ];
-    for (const p of envCandidates) {
-        if (!fs.existsSync(p)) continue;
-        try {
-            const raw = fs.readFileSync(p, 'utf8');
-            const m = raw.match(/^GEMINI_API_KEY\s*=\s*["']?([^"'\r\n]+)["']?/m);
-            if (m && m[1]) return m[1].trim();
-        } catch {}
+    let fileVars = {};
+    let loadedFromFile = false;
+    for (const p of rootEnvCandidates) {
+        const parsed = _parseEnvFileAllVars(p);
+        if (Object.keys(parsed).length > 0) {
+            fileVars = parsed;
+            loadedFromFile = true;
+            break;
+        }
     }
-    return '';
+
+    const merged = { ...fileVars };
+    for (const [k, v] of Object.entries(process.env)) {
+        if (k.startsWith('GEMINI_') && v && String(v).trim()) {
+            merged[k] = String(v).trim();
+        }
+    }
+
+    const pool = [];
+    const seen = new Set();
+    const pushKey = (key, label, source) => {
+        const clean = String(key || '').trim();
+        if (!clean || seen.has(clean)) return;
+        seen.add(clean);
+        const idx = pool.length;
+        pool.push({
+            index: idx,
+            id: `slot_${idx}`,
+            label: label || `Key #${idx + 1}`,
+            key: clean,
+            masked: _maskKey(clean),
+            source
+        });
+    };
+
+    const srcBase = process.env.GEMINI_API_KEY ? 'process.env' : (loadedFromFile ? 'local.env' : 'none');
+
+    // 1. Numbered slots GEMINI_API_KEY_1..20 (preserves custom labels)
+    for (let i = 1; i <= 20; i++) {
+        const k = merged[`GEMINI_API_KEY_${i}`];
+        if (k) {
+            const lbl = merged[`GEMINI_API_KEY_${i}_LABEL`] || `Key #${i}`;
+            pushKey(k, lbl, process.env[`GEMINI_API_KEY_${i}`] ? 'process.env' : 'local.env');
+        }
+    }
+
+    // 2. Comma-separated GEMINI_API_KEYS
+    if (merged.GEMINI_API_KEYS) {
+        const parts = merged.GEMINI_API_KEYS.split(',').map(s => s.trim()).filter(Boolean);
+        for (let i = 0; i < parts.length; i++) {
+            pushKey(parts[i], `Key #${pool.length + 1}`, process.env.GEMINI_API_KEYS ? 'process.env' : 'local.env');
+        }
+    }
+
+    // 3. Single GEMINI_API_KEY
+    if (merged.GEMINI_API_KEY) {
+        pushKey(merged.GEMINI_API_KEY, 'Key #1', srcBase);
+    }
+
+    // 4. Windows User environment fallback if still empty
+    if (pool.length === 0) {
+        const winUserVal = _readWindowsUserEnvVar('GEMINI_API_KEY');
+        if (winUserVal) {
+            process.env.GEMINI_API_KEY = winUserVal;
+            pushKey(winUserVal, 'Windows User Key', 'windows.user_env');
+        }
+    }
+
+    // Respect optional GEMINI_KEY_MODE from env/.env
+    if (merged.GEMINI_KEY_MODE) {
+        _selectedKeyMode = merged.GEMINI_KEY_MODE;
+    }
+
+    if (pool.length > 0 && !process.env.GEMINI_API_KEY) {
+        process.env.GEMINI_API_KEY = pool[0].key;
+    }
+
+    _cachedKeyPool = pool;
+    _cachedApiKey = pool.length > 0 ? pool[0].key : '';
+    _cachedApiKeySource = pool.length > 0 ? pool[0].source : 'none';
+    return _cachedKeyPool;
+}
+
+export function resolveGeminiApiKey(options = {}) {
+    const pool = resolveGeminiKeyPool(options);
+    return pool.length > 0 ? pool[0].key : '';
+}
+
+export function setKeySelectionMode(mode = 'auto_rotate_free') {
+    const pool = resolveGeminiKeyPool();
+    if (mode === 'auto_rotate_free' || mode === 'free') {
+        _selectedKeyMode = 'auto_rotate_free';
+        return getKeyPoolPublicInfo();
+    }
+    if (mode === 'auto_rotate' || mode === 'auto') {
+        _selectedKeyMode = 'auto_rotate';
+        return getKeyPoolPublicInfo();
+    }
+    const m = String(mode).match(/^slot_(\d+)$/);
+    if (m) {
+        const idx = parseInt(m[1], 10);
+        if (idx >= 0 && idx < pool.length) {
+            _selectedKeyMode = `slot_${idx}`;
+        }
+    } else if (/^\d+$/.test(String(mode))) {
+        const idx = parseInt(String(mode), 10);
+        if (idx >= 0 && idx < pool.length) {
+            _selectedKeyMode = `slot_${idx}`;
+        }
+    }
+    return getKeyPoolPublicInfo();
+}
+
+export function getKeyPoolPublicInfo() {
+    const pool = resolveGeminiKeyPool();
+    return {
+        mode: _selectedKeyMode,
+        totalKeys: pool.length,
+        activeSlotIndex: _liveStatusState.activeSlotIndex,
+        activeSlotLabel: _liveStatusState.activeSlotLabel,
+        slots: pool.map(s => ({
+            index: s.index,
+            id: s.id,
+            label: s.label,
+            masked: s.masked,
+            source: s.source
+        }))
+    };
+}
+
+export function loadGeminiEnvSilently() {
+    const pool = resolveGeminiKeyPool();
+    return pool.length > 0;
+}
+
+export function getMaskedKeyInfo() {
+    const pool = resolveGeminiKeyPool();
+    if (pool.length === 0) return { configured: false, masked: null, source: 'none', totalKeys: 0 };
+    return {
+        configured: true,
+        masked: pool[0].masked,
+        source: pool[0].source,
+        totalKeys: pool.length,
+        mode: _selectedKeyMode
+    };
 }
 
 export function getCoachStatus() {
-    const key = resolveGeminiApiKey();
+    const pool = resolveGeminiKeyPool();
+    const hasKeys = pool.length > 0;
+    const onlineVerified = Boolean(hasKeys && _liveStatusState.verifiedOnline && _liveStatusState.lastHttpOk);
+    let badge = 'Offline Determinista $0';
+    if (hasKeys) {
+        const freeCount = pool.filter(s => /NO BILLING|FREE|GRATUITO|PREPAGO/i.test(s.label)).length;
+        const poolTag = pool.length > 1
+            ? (_selectedKeyMode === 'auto_rotate_free'
+                ? `Auto Free ${freeCount || pool.length}x`
+                : _selectedKeyMode === 'auto_rotate'
+                ? `Auto Pool ${pool.length}x`
+                : `Slot ${Number(_selectedKeyMode.replace('slot_', '')) + 1}/${pool.length}`)
+            : 'Free Tier';
+        badge = `Online: gemini-decision-1 (Free Tier · ${poolTag})`;
+    }
     return {
         model: 'gemini-decision-1',
         apiVersion: 'v1beta',
-        onlineConfigured: Boolean(key),
-        badge: key ? 'Online Free Tier (gemini-decision-1)' : 'Offline Determinista $0',
+        onlineConfigured: hasKeys,
+        verifiedOnline: onlineVerified,
+        keySource: _cachedApiKeySource,
+        keyPool: getKeyPoolPublicInfo(),
+        lastLatencyMs: _liveStatusState.lastLatencyMs,
+        lastCheckedAt: _liveStatusState.lastCheckedAt,
+        badge,
         confidenceThreshold: DECISION_CONFIDENCE_THRESHOLD
     };
 }
 
 /**
- * Deterministic $0 offline heuristic matching the exact typed output shape of
- * `ai.decisions.create` (`noul`, `choice`, `score` + `.confidence` / `.probabilities`).
+ * Pre-computes an ultra-compact categorical bucket payload from a demo window slice
+ * (eliminating raw noisy numbers for crisp Decisions API calibration).
  */
-export function evaluateOfflineDeterministic(telemetry = {}) {
-    const avgSpeed = Number(telemetry.avgSpeed ?? telemetry.speed ?? 12.0);
-    const stallTics = Number(telemetry.stallTics ?? 0);
-    const wallBonks = Number(telemetry.wallBonkTics ?? 0);
-    const nearDoor = Boolean(telemetry.nearDoor || telemetry.approachingSwitch);
-    const narrowGap = Boolean(telemetry.narrowGap || telemetry.glideCandidate);
-    const orthogonalWall = Boolean(telemetry.orthogonalWall);
-    const lowHealth = Number(telemetry.health ?? 100) < 35;
+export function buildWindowBuckets(windowInfo = {}) {
+    // Allow passing pre-bucketed objects directly
+    if (windowInfo.speed_bucket && windowInfo.wall_alignment && windowInfo.door_or_gap_bucket) {
+        return {
+            map: String(windowInfo.map || 'E1M1'),
+            category: String(windowInfo.category || 'uv_speed'),
+            speed_bucket: windowInfo.speed_bucket,
+            wall_alignment: windowInfo.wall_alignment,
+            door_or_gap_bucket: windowInfo.door_or_gap_bucket,
+            prng_combat_state: windowInfo.prng_combat_state || 'static',
+            turn_efficiency: windowInfo.turn_efficiency || 'clean'
+        };
+    }
 
-    const stuckProb = Math.min(0.98, Math.max(0.04, (stallTics > 12 ? 0.65 : 0.06) + (wallBonks > 4 ? 0.22 : 0)));
-    let choice = 'keep_seed';
-    if (lowHealth) choice = 'combat_evade';
-    else if (narrowGap) choice = 'glide_squeeze';
-    else if (nearDoor) choice = 'door_boost';
-    else if (orthogonalWall && avgSpeed >= 14.0) choice = 'wallrun';
-    else if (avgSpeed < 15.5) choice = 'sr50_strafe';
+    const traceSlice = Array.isArray(windowInfo.traceSlice) ? windowInfo.traceSlice : [];
+    const ticSlice = Array.isArray(windowInfo.ticSlice) ? windowInfo.ticSlice : [];
 
-    let score = 'solid';
-    if (stuckProb >= 0.70) score = 'broken_or_stuck';
-    else if (avgSpeed < 9.5) score = 'slow';
-    else if (telemetry.savedTics > 0) score = 'wr_shave_candidate';
-    else if (avgSpeed >= 15.5) score = 'optimal';
+    // 1. speed_bucket: stopped | sub_sr40 | sr40 | near_sr50 | sr50_max
+    let avgSpeed = Number(windowInfo.avgSpeed ?? windowInfo.speed ?? 0);
+    if (traceSlice.length > 0 && !Number.isFinite(windowInfo.avgSpeed)) {
+        avgSpeed = traceSlice.reduce((s, t) => s + Number(t.speed || 0), 0) / traceSlice.length;
+    }
+    let speed_bucket = 'sr40';
+    if (avgSpeed < 1.5) speed_bucket = 'stopped';
+    else if (avgSpeed < 12.5) speed_bucket = 'sub_sr40';
+    else if (avgSpeed < 15.8) speed_bucket = 'sr40';
+    else if (avgSpeed < 18.2) speed_bucket = 'near_sr50';
+    else speed_bucket = 'sr50_max';
+
+    // 2. wall_alignment: north_wallrun_candidate | east_wallrun_candidate | open_space
+    let wall_alignment = 'open_space';
+    if (windowInfo.wallAlignment) {
+        wall_alignment = windowInfo.wallAlignment;
+    } else if (traceSlice.length >= 2) {
+        const dx = Math.abs((traceSlice[traceSlice.length - 1].x || 0) - (traceSlice[0].x || 0));
+        const dy = Math.abs((traceSlice[traceSlice.length - 1].y || 0) - (traceSlice[0].y || 0));
+        const dySigned = (traceSlice[traceSlice.length - 1].y || 0) - (traceSlice[0].y || 0);
+        const dxSigned = (traceSlice[traceSlice.length - 1].x || 0) - (traceSlice[0].x || 0);
+        if (dySigned > 24 && dx < 6) wall_alignment = 'north_wallrun_candidate';
+        else if (dxSigned > 24 && dy < 6) wall_alignment = 'east_wallrun_candidate';
+    } else if (windowInfo.orthogonalWall) {
+        wall_alignment = 'north_wallrun_candidate';
+    }
+
+    // 3. door_or_gap_bucket: glide_32u_gap | door_approach | open
+    const hasUseBtn = ticSlice.some(t => ((t.buttons || 0) & 2) !== 0) || Boolean(windowInfo.nearDoor || windowInfo.approachingSwitch);
+    const isGlide = Boolean(windowInfo.narrowGap || windowInfo.glideCandidate) ||
+        (avgSpeed > 0.2 && avgSpeed < 4.5 && ticSlice.some(t => Math.abs(t.forwardmove || 0) >= 25));
+    let door_or_gap_bucket = 'open';
+    if (hasUseBtn) door_or_gap_bucket = 'door_approach';
+    else if (isGlide) door_or_gap_bucket = 'glide_32u_gap';
+
+    // 4. prng_combat_state: static | combat_active
+    // Pure speed categories (uv_speed, nomo, nm_speed, pacifist) only lock PRNG on critical damage/death
+    // or a door/enemy blockage; passive ambient P_Random ticks (lights/distant monsters) stay static.
+    const normCategory = String(windowInfo.category || 'uv_speed').trim().toLowerCase();
+    const pureSpeed = isPureSpeedCategory(normCategory);
+    let prngChanged = Boolean(windowInfo.prngCombatActive);
+    if (!prngChanged && traceSlice.length >= 2) {
+        const firstTr = traceSlice[0];
+        const lastTr = traceSlice[traceSlice.length - 1];
+        const firstPrnd = firstTr.prndIndex;
+        const lastPrnd = lastTr.prndIndex;
+        const killsDelta = (lastTr.kills || 0) - (firstTr.kills || 0);
+        const firedAttack = ticSlice.some(t => ((t.buttons || 0) & 1) !== 0);
+        const healthDrop = (Number(firstTr.health ?? 100) - Number(lastTr.health ?? 100));
+        const criticalDamageOrDeath = healthDrop >= 25 || Number(lastTr.health ?? 100) <= 20;
+        const doorOrEnemyBlock = (door_or_gap_bucket === 'door_approach' && avgSpeed < 3.5 && (firstPrnd !== lastPrnd));
+        if (pureSpeed) {
+            prngChanged = criticalDamageOrDeath || doorOrEnemyBlock;
+        } else {
+            prngChanged = (firstPrnd !== lastPrnd) || killsDelta > 0 || firedAttack || criticalDamageOrDeath;
+        }
+    }
+    const prng_combat_state = prngChanged ? 'combat_active' : 'static';
+
+    // 5. turn_efficiency: clean | micro_wobble | overturn
+    let turn_efficiency = 'clean';
+    if (ticSlice.length >= 2) {
+        let signFlips = 0;
+        let maxAbsTurn = 0;
+        let prevSign = 0;
+        for (const t of ticSlice) {
+            const turn = Number(t.angleturn || 0);
+            const absT = Math.abs(turn);
+            if (absT > maxAbsTurn) maxAbsTurn = absT;
+            const s = turn > 0 ? 1 : (turn < 0 ? -1 : 0);
+            if (s !== 0 && prevSign !== 0 && s !== prevSign) signFlips++;
+            if (s !== 0) prevSign = s;
+        }
+        if (maxAbsTurn >= 4096) turn_efficiency = 'overturn';
+        else if (signFlips >= 2) turn_efficiency = 'micro_wobble';
+    } else if (Number(windowInfo.wallBonkTics || 0) > 2) {
+        turn_efficiency = 'micro_wobble';
+    }
+
+    return {
+        map: String(windowInfo.map || 'E1M1'),
+        category: String(windowInfo.category || 'uv_speed'),
+        speed_bucket,
+        wall_alignment,
+        door_or_gap_bucket,
+        prng_combat_state,
+        turn_efficiency
+    };
+}
+
+function _scoreNumberToLabel(scoreVal) {
+    if (typeof scoreVal === 'string' && SHAVE_PRIORITY_LABELS.includes(scoreVal)) {
+        return scoreVal;
+    }
+    const idx = Math.max(0, Math.min(SHAVE_PRIORITY_LABELS.length - 1, Math.round(Number(scoreVal) || 0)));
+    return SHAVE_PRIORITY_LABELS[idx];
+}
+
+function _scoreLabelToNumber(label) {
+    const idx = SHAVE_PRIORITY_LABELS.indexOf(label);
+    return idx >= 0 ? idx : 1;
+}
+
+/**
+ * Deterministic $0 offline heuristic matching the exact 5-question typed output shape
+ * of `ai.decisions.create` (`noul`, `choice`, `score` + `.confidence` / `.probabilities`).
+ */
+export function evaluateOfflineDeterministic(windowInfo = {}) {
+    const buckets = buildWindowBuckets(windowInfo);
+
+    const combatActive = buckets.prng_combat_state === 'combat_active';
+    const prngProb = combatActive ? 0.91 : 0.08;
+
+    let technique = 'momentum_preserve';
+    let priorityIdx = 1; // low
+    let radius = 'medium_8_tics';
+    let oppProb = 0.62;
+
+    if (buckets.door_or_gap_bucket === 'door_approach') {
+        technique = 'door_use_timing';
+        priorityIdx = combatActive ? 2 : 3;
+        radius = 'tight_3_tics';
+        oppProb = 0.86;
+    } else if (buckets.door_or_gap_bucket === 'glide_32u_gap') {
+        technique = 'glide_32u_squeeze';
+        priorityIdx = 3;
+        radius = 'tight_3_tics';
+        oppProb = 0.82;
+    } else if (buckets.wall_alignment !== 'open_space') {
+        technique = 'wallrun_north_east';
+        priorityIdx = combatActive ? 2 : 3;
+        radius = 'wide_15_tics';
+        oppProb = 0.84;
+    } else if (buckets.turn_efficiency === 'micro_wobble' || buckets.turn_efficiency === 'overturn') {
+        technique = 'corner_tighten';
+        priorityIdx = combatActive ? 2 : 3;
+        radius = 'medium_8_tics';
+        oppProb = 0.80;
+    } else if (buckets.speed_bucket === 'stopped' || buckets.speed_bucket === 'sub_sr40' || buckets.speed_bucket === 'sr40') {
+        technique = 'sr50_straight_optimize';
+        priorityIdx = buckets.speed_bucket === 'stopped' ? 4 : (combatActive ? 2 : 3);
+        radius = buckets.speed_bucket === 'sr40' ? 'wide_15_tics' : 'medium_8_tics';
+        oppProb = 0.88;
+    } else {
+        technique = 'momentum_preserve';
+        priorityIdx = combatActive ? 0 : 1;
+        radius = 'tight_3_tics';
+        oppProb = 0.24;
+    }
+
+    const priorityLabel = SHAVE_PRIORITY_LABELS[priorityIdx];
+    const techKeys = Object.keys(DECISION_QUESTIONS_SCHEMA.target_xdre_technique.criteria);
+    const radKeys = Object.keys(DECISION_QUESTIONS_SCHEMA.search_radius.criteria);
+
+    const techProbs = Object.fromEntries(techKeys.map(k => [k, k === technique ? 0.84 : +(0.16 / (techKeys.length - 1)).toFixed(3)]));
+    const radProbs = Object.fromEntries(radKeys.map(k => [k, k === radius ? 0.82 : +(0.18 / (radKeys.length - 1)).toFixed(3)]));
+    const prioProbs = Object.fromEntries(SHAVE_PRIORITY_LABELS.map((_, i) => [String(i), i === priorityIdx ? 0.85 : 0.0375]));
 
     return {
         source: 'offline_deterministic_0clp',
         model: 'gemini-decision-1',
         confident: true,
+        latencyMs: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        buckets,
+        hasShaveOpportunity: oppProb >= 0.5,
+        lockPrngCombat: prngProb >= DECISION_CONFIDENCE_THRESHOLD,
+        targetTechnique: technique,
+        shavePriorityScore: priorityIdx,
+        shavePriorityLabel: priorityLabel,
+        searchRadius: radius,
+        // Backward-compatible aliases for server_tas.mjs / applet / train_neat.mjs
+        selectedMacro: technique,
+        isStuck: buckets.speed_bucket === 'stopped',
+        quality: priorityLabel,
         answers: {
-            is_stuck_or_desync: {
-                noul: +stuckProb.toFixed(3),
-                confidence: 0.88
-            },
-            best_macro: {
-                choice,
-                confidence: 0.84,
-                probabilities: {
-                    keep_seed: choice === 'keep_seed' ? 0.84 : 0.04,
-                    sr50_strafe: choice === 'sr50_strafe' ? 0.84 : 0.04,
-                    wallrun: choice === 'wallrun' ? 0.84 : 0.03,
-                    door_boost: choice === 'door_boost' ? 0.84 : 0.03,
-                    glide_squeeze: choice === 'glide_squeeze' ? 0.84 : 0.01,
-                    combat_evade: choice === 'combat_evade' ? 0.84 : 0.01
-                }
-            },
-            window_quality: {
-                score,
-                confidence: 0.86,
-                probabilities: {
-                    broken_or_stuck: score === 'broken_or_stuck' ? 0.86 : 0.02,
-                    slow: score === 'slow' ? 0.86 : 0.03,
-                    solid: score === 'solid' ? 0.86 : 0.05,
-                    optimal: score === 'optimal' ? 0.86 : 0.03,
-                    wr_shave_candidate: score === 'wr_shave_candidate' ? 0.86 : 0.01
-                }
-            }
+            has_shave_opportunity: { type: 'noul', noul: oppProb, confidence: Math.max(oppProb, 1 - oppProb) },
+            lock_prng_combat: { type: 'noul', noul: prngProb, confidence: Math.max(prngProb, 1 - prngProb) },
+            target_xdre_technique: { type: 'choice', choice: technique, confidence: 0.84, probabilities: techProbs },
+            shave_priority: { type: 'score', score: priorityIdx, label: priorityLabel, confidence: 0.85, probabilities: prioProbs },
+            search_radius: { type: 'choice', choice: radius, confidence: 0.82, probabilities: radProbs }
         }
     };
 }
 
 export class GeminiDecisionCoach {
     constructor(options = {}) {
+        this.enabled = options.enabled ?? true;
         this.apiKey = options.apiKey ?? resolveGeminiApiKey();
         this.confidenceThreshold = options.confidenceThreshold ?? DECISION_CONFIDENCE_THRESHOLD;
         this._aiClient = options.client || null;
+        this._clientsBySlot = new Map();
+        this.totalCalls = 0;
+        this.totalInputTokens = 0;
+        this.totalOutputTokens = 0;
+        this.liveCalls = 0;
+        this.fallbackCalls = 0;
     }
 
-    async _getClient() {
+    _pickOrderedSlots() {
+        const pool = resolveGeminiKeyPool();
+        if (pool.length === 0) {
+            return this.apiKey ? [{ index: 0, id: 'slot_0', label: 'Custom Key', key: this.apiKey, masked: _maskKey(this.apiKey) }] : [];
+        }
+        if (_selectedKeyMode.startsWith('slot_')) {
+            const pinnedIdx = parseInt(_selectedKeyMode.replace('slot_', ''), 10);
+            if (pinnedIdx >= 0 && pinnedIdx < pool.length) {
+                return [pool[pinnedIdx]];
+            }
+        }
+        let activePool = pool;
+        if (_selectedKeyMode === 'auto_rotate_free') {
+            const freeOnly = pool.filter(s => /NO BILLING|FREE|GRATUITO|PREPAGO/i.test(s.label));
+            if (freeOnly.length > 0) activePool = freeOnly;
+        }
+        // Round-robin rotation starting at current cursor, with automatic failover across active pool
+        const start = (_rrCursor++) % activePool.length;
+        const ordered = [];
+        for (let i = 0; i < activePool.length; i++) {
+            ordered.push(activePool[(start + i) % activePool.length]);
+        }
+        return ordered;
+    }
+
+    async _getClientForSlot(slot) {
         if (this._aiClient) return this._aiClient;
-        if (!this.apiKey) return null;
+        if (!slot?.key) return null;
+        if (this._clientsBySlot.has(slot.key)) {
+            return this._clientsBySlot.get(slot.key);
+        }
         const { GoogleGenAI } = await import('@google/genai');
-        this._aiClient = new GoogleGenAI({
-            apiKey: this.apiKey,
+        const client = new GoogleGenAI({
+            apiKey: slot.key,
+            apiVersion: 'v1beta',
             httpOptions: { apiVersion: 'v1beta' }
         });
-        return this._aiClient;
+        this._clientsBySlot.set(slot.key, client);
+        return client;
     }
 
     /**
-     * Builds the exact `ai.decisions.create` request payload (strictly adhering to
-     * `<= 64` char `[A-Za-z0-9_-]+` question keys, `<= 255` criteria, zero tools/caching).
+     * Builds the exact `ai.decisions.create` request payload (0 output tokens).
      */
-    buildDecisionRequest(telemetrySummary = {}, frameBase64 = null, mimeType = 'image/jpeg') {
+    buildDecisionRequest(windowInfo = {}, frameBase64 = null, mimeType = 'image/jpeg') {
+        const buckets = buildWindowBuckets(windowInfo);
         const input = [
-            { type: 'text', text: JSON.stringify(telemetrySummary) }
+            { type: 'text', text: JSON.stringify(buckets) }
         ];
         if (frameBase64 && typeof frameBase64 === 'string') {
             input.push({
@@ -180,97 +624,323 @@ export class GeminiDecisionCoach {
     }
 
     /**
-     * Evaluates a TAS telemetry window via official `gemini-decision-1` (`ai.decisions.create`),
+     * Evaluates a single TAS telemetry window via official `gemini-decision-1` (`ai.decisions.create`),
      * gating decisions by `confidence >= 0.70` and falling back cleanly to $0 offline determinism.
      */
-    async evaluateWindow(telemetrySummary = {}, options = {}) {
-        const fallback = evaluateOfflineDeterministic(telemetrySummary);
-        if (options.forceOffline || !this.apiKey) {
-            return {
-                ...fallback,
-                selectedMacro: fallback.answers.best_macro.choice,
-                isStuck: fallback.answers.is_stuck_or_desync.noul >= 0.5,
-                quality: fallback.answers.window_quality.score
-            };
+    async evaluateWindow(windowInfo = {}, options = {}) {
+        const fallback = evaluateOfflineDeterministic(windowInfo);
+        const orderedSlots = this._pickOrderedSlots();
+        if (!this.enabled || options.forceOffline || orderedSlots.length === 0) {
+            this.fallbackCalls++;
+            return fallback;
         }
 
-        try {
-            const ai = await this._getClient();
-            if (!ai || !ai.decisions || typeof ai.decisions.create !== 'function') {
-                return {
-                    ...fallback,
-                    fallbackReason: 'sdk_decisions_namespace_unavailable',
-                    selectedMacro: fallback.answers.best_macro.choice,
-                    isStuck: fallback.answers.is_stuck_or_desync.noul >= 0.5,
-                    quality: fallback.answers.window_quality.score
-                };
-            }
+        const payload = this.buildDecisionRequest(
+            windowInfo,
+            options.frameBase64 || null,
+            options.mimeType || 'image/jpeg'
+        );
 
-            const payload = this.buildDecisionRequest(
-                telemetrySummary,
-                options.frameBase64 || null,
-                options.mimeType || 'image/jpeg'
-            );
-            const result = await ai.decisions.create(payload);
-            const ans = result?.answers || {};
-
-            const stuckAns = ans.is_stuck_or_desync || fallback.answers.is_stuck_or_desync;
-            const macroAns = ans.best_macro || fallback.answers.best_macro;
-            const qualAns = ans.window_quality || fallback.answers.window_quality;
-
-            // Branching strictly via confidence threshold (confidence >= 0.70)
-            const macroConfident = Number(macroAns.confidence ?? 0) >= this.confidenceThreshold;
-            const stuckConfident = Number(stuckAns.confidence ?? 0) >= this.confidenceThreshold;
-            const qualConfident = Number(qualAns.confidence ?? 0) >= this.confidenceThreshold;
-
-            const selectedMacro = macroConfident
-                ? macroAns.choice
-                : fallback.answers.best_macro.choice;
-            const isStuck = stuckConfident
-                ? Number(stuckAns.noul ?? 0) >= 0.5
-                : fallback.answers.is_stuck_or_desync.noul >= 0.5;
-            const quality = qualConfident
-                ? qualAns.score
-                : fallback.answers.window_quality.score;
-
-            return {
-                source: 'gemini-decision-1',
-                model: 'gemini-decision-1',
-                confident: Boolean(macroConfident && stuckConfident && qualConfident),
-                selectedMacro,
-                isStuck,
-                quality,
-                answers: {
-                    is_stuck_or_desync: {
-                        noul: Number(stuckAns.noul ?? 0),
-                        confidence: Number(stuckAns.confidence ?? 0)
-                    },
-                    best_macro: {
-                        choice: macroAns.choice,
-                        probabilities: macroAns.probabilities || {},
-                        confidence: Number(macroAns.confidence ?? 0)
-                    },
-                    window_quality: {
-                        score: qualAns.score,
-                        probabilities: qualAns.probabilities || {},
-                        confidence: Number(qualAns.confidence ?? 0)
-                    }
+        let lastErr = null;
+        const t0 = Date.now();
+        for (const slot of orderedSlots) {
+            try {
+                const ai = await this._getClientForSlot(slot);
+                if (!ai || !ai.decisions || typeof ai.decisions.create !== 'function') {
+                    this.fallbackCalls++;
+                    return { ...fallback, fallbackReason: 'sdk_decisions_namespace_unavailable' };
                 }
-            };
-        } catch (err) {
-            return {
-                ...fallback,
-                fallbackReason: err.message,
-                selectedMacro: fallback.answers.best_macro.choice,
-                isStuck: fallback.answers.is_stuck_or_desync.noul >= 0.5,
-                quality: fallback.answers.window_quality.score
-            };
+
+                const result = await ai.decisions.create(payload);
+                const latencyMs = Date.now() - t0;
+                const ans = result?.answers || {};
+
+                const inTokens = Number(result?.usage?.total_input_tokens ?? result?.usage?.totalInputTokens ?? 0);
+                this.totalCalls++;
+                this.liveCalls++;
+                this.totalInputTokens += inTokens;
+                _liveStatusState = {
+                    verifiedOnline: true,
+                    lastHttpOk: true,
+                    lastLatencyMs: latencyMs,
+                    lastCheckedAt: new Date().toISOString(),
+                    lastError: null,
+                    activeSlotIndex: slot.index,
+                    activeSlotLabel: `${slot.label} (${slot.masked})`
+                };
+
+                const oppAns = ans.has_shave_opportunity || fallback.answers.has_shave_opportunity;
+                const prngAns = ans.lock_prng_combat || fallback.answers.lock_prng_combat;
+                const techAns = ans.target_xdre_technique || fallback.answers.target_xdre_technique;
+                const prioAns = ans.shave_priority || fallback.answers.shave_priority;
+                const radAns = ans.search_radius || fallback.answers.search_radius;
+
+                const oppConf = Number(oppAns.confidence ?? 0) >= this.confidenceThreshold;
+                const prngConf = Number(prngAns.confidence ?? 0) >= this.confidenceThreshold;
+                const techConf = Number(techAns.confidence ?? 0) >= this.confidenceThreshold;
+                const prioConf = Number(prioAns.confidence ?? 0) >= this.confidenceThreshold;
+                const radConf = Number(radAns.confidence ?? 0) >= this.confidenceThreshold;
+
+                const hasShaveOpportunity = oppConf
+                    ? Number(oppAns.noul ?? 0) >= 0.5
+                    : fallback.hasShaveOpportunity;
+
+                const pureSpeedCat = isPureSpeedCategory(fallback.buckets?.category);
+                const rawLockPrng = prngConf
+                    ? Number(prngAns.noul ?? 0) >= this.confidenceThreshold
+                    : fallback.lockPrngCombat;
+                // In pure speed categories, never over-lock clean movement windows where prng_combat_state is static.
+                const lockPrngCombat = pureSpeedCat
+                    ? (fallback.buckets?.prng_combat_state === 'combat_active' && rawLockPrng)
+                    : rawLockPrng;
+
+                const targetTechnique = (techConf && techAns.choice && techAns.choice !== 'other')
+                    ? techAns.choice
+                    : fallback.targetTechnique;
+
+                const rawPrioScore = prioConf ? Number(prioAns.score ?? fallback.shavePriorityScore) : fallback.shavePriorityScore;
+                const shavePriorityLabel = _scoreNumberToLabel(rawPrioScore);
+                const shavePriorityScore = Number.isFinite(rawPrioScore) ? +rawPrioScore.toFixed(3) : _scoreLabelToNumber(shavePriorityLabel);
+
+                const searchRadius = (radConf && radAns.choice && radAns.choice !== 'other')
+                    ? radAns.choice
+                    : fallback.searchRadius;
+
+                return {
+                    source: 'gemini-decision-1',
+                    model: 'gemini-decision-1',
+                    keySlot: { index: slot.index, label: slot.label, masked: slot.masked },
+                    confident: Boolean(oppConf && techConf && prioConf),
+                    latencyMs,
+                    inputTokens: inTokens,
+                    outputTokens: 0,
+                    buckets: fallback.buckets,
+                    hasShaveOpportunity,
+                    lockPrngCombat,
+                    targetTechnique,
+                    shavePriorityScore,
+                    shavePriorityLabel,
+                    searchRadius,
+                    selectedMacro: targetTechnique,
+                    isStuck: fallback.buckets.speed_bucket === 'stopped',
+                    quality: shavePriorityLabel,
+                    answers: {
+                        has_shave_opportunity: {
+                            type: 'noul',
+                            noul: Number(oppAns.noul ?? 0),
+                            confidence: Number(oppAns.confidence ?? 0)
+                        },
+                        lock_prng_combat: {
+                            type: 'noul',
+                            noul: Number(prngAns.noul ?? 0),
+                            confidence: Number(prngAns.confidence ?? 0)
+                        },
+                        target_xdre_technique: {
+                            type: 'choice',
+                            choice: techAns.choice,
+                            probabilities: techAns.probabilities || {},
+                            confidence: Number(techAns.confidence ?? 0)
+                        },
+                        shave_priority: {
+                            type: 'score',
+                            score: Number(prioAns.score ?? 0),
+                            label: _scoreNumberToLabel(prioAns.score),
+                            probabilities: prioAns.probabilities || {},
+                            confidence: Number(prioAns.confidence ?? 0)
+                        },
+                        search_radius: {
+                            type: 'choice',
+                            choice: radAns.choice,
+                            probabilities: radAns.probabilities || {},
+                            confidence: Number(radAns.confidence ?? 0)
+                        }
+                    }
+                };
+            } catch (err) {
+                lastErr = err;
+                // Rotate to next key in pool on 429 / quota / auth / transient error
+                continue;
+            }
         }
+
+        this.fallbackCalls++;
+        _liveStatusState = {
+            verifiedOnline: false,
+            lastHttpOk: false,
+            lastLatencyMs: Date.now() - t0,
+            lastCheckedAt: new Date().toISOString(),
+            lastError: lastErr?.message || 'request_failed',
+            activeSlotIndex: null,
+            activeSlotLabel: null
+        };
+        return {
+            ...fallback,
+            fallbackReason: lastErr?.message || 'request_failed'
+        };
     }
 
     /**
-     * Backward-compatible wrapper used by `train_neat.mjs` when coaching generation plateaus.
+     * Evaluates a batch of candidate demo windows in parallel with bounded concurrency
+     * so `train_neat.mjs` can prune/rank/direct XDRE brute-force at $0 Free Tier.
      */
+    async evaluateWindowsBatch(windows = [], options = {}) {
+        const concurrency = Math.max(1, Math.min(8, options.concurrency || 6));
+        const results = new Array(windows.length);
+        let cursor = 0;
+
+        async function worker(coach) {
+            while (cursor < windows.length) {
+                const i = cursor++;
+                results[i] = await coach.evaluateWindow(windows[i], options);
+            }
+        }
+
+        const workers = Array.from({ length: Math.min(concurrency, windows.length) }, () => worker(this));
+        await Promise.all(workers);
+        return results;
+    }
+
+    /**
+     * Multi-segment triage in ONE single `ai.decisions.create` request (0 output tokens).
+     * Evaluates top 8-12 demo segments simultaneously and ranks them for the LNS Shaver.
+     */
+    async triageSegmentsBatch(segments = [], options = {}) {
+        const topSegs = (segments || []).slice(0, Math.min(12, Math.max(1, options.maxSegments || 10)));
+        const fallbackMap = new Map();
+        for (let i = 0; i < topSegs.length; i++) {
+            const s = topSegs[i];
+            const op = s.type === 'straight_clean' ? 'sr50_upgrade'
+                : s.type === 'turning_loss' ? 'turn_compress'
+                : s.type === 'door_use' ? 'early_use'
+                : s.type === 'combat' ? 'prng_nudge'
+                : 'tic_delete_stitch';
+            const prioScore = Math.max(1, Math.min(4, Math.round((s.potential || 60) / 30)));
+            fallbackMap.set(s.id, {
+                segmentId: s.id,
+                operator: op,
+                priorityScore: prioScore,
+                priorityLabel: _scoreNumberToLabel(prioScore),
+                source: 'offline_deterministic_0clp'
+            });
+        }
+
+        const orderedSlots = this._pickOrderedSlots();
+        if (!this.enabled || options.forceOffline || orderedSlots.length === 0 || topSegs.length === 0) {
+            this.fallbackCalls++;
+            return { source: 'offline_deterministic_0clp', directives: fallbackMap, inputTokens: 0, outputTokens: 0, live: false };
+        }
+
+        const compactSummary = topSegs.map((s, idx) => ({
+            idx,
+            id: s.id,
+            type: s.type,
+            len: s.length,
+            avgSpd: s.avgSpeed,
+            subSr50: s.subSr50Tics,
+            prndDelta: s.prndChanges,
+            use: s.useCount
+        }));
+
+        const questions = {};
+        for (let i = 0; i < topSegs.length; i++) {
+            questions[`seg_${i}_op`] = {
+                type: 'choice',
+                instructions: `Best Vanilla Doom v1.9 LNS operator for segment idx=${i} (${topSegs[i].type}, len=${topSegs[i].length}, avgSpd=${topSegs[i].avgSpeed}).`,
+                criteria: {
+                    sr50_upgrade: 'Upgrade straight/diagonal tics to pure SR50 (23.57 u/t).',
+                    turn_compress: 'Compress strafe-turning loss into 1-2 sharp turns + SR50.',
+                    tic_delete_stitch: 'Delete redundant frames and bridge trajectory back.',
+                    early_use: 'Trigger rising-edge BT_USE 1-5 tics earlier.',
+                    prng_nudge: 'Micro-nudge angle before combat for faster RNG kill.',
+                    skip: 'Segment already optimal.'
+                }
+            };
+            questions[`seg_${i}_prio`] = {
+                type: 'score',
+                instructions: `Expected tic-shave priority for segment idx=${i}.`,
+                criteria: SHAVE_PRIORITY_LABELS
+            };
+        }
+
+        const payload = {
+            model: 'gemini-decision-1',
+            input: [{ type: 'text', text: JSON.stringify({ map: options.map || 'E1M1', category: options.category || 'uv_speed', segments: compactSummary }) }],
+            questions
+        };
+
+        const t0 = Date.now();
+        for (const slot of orderedSlots) {
+            try {
+                const ai = await this._getClientForSlot(slot);
+                if (!ai || !ai.decisions || typeof ai.decisions.create !== 'function') break;
+                const result = await ai.decisions.create(payload);
+                const ans = result?.answers || {};
+                const inTokens = Number(result?.usage?.total_input_tokens ?? result?.usage?.totalInputTokens ?? 0);
+                this.totalCalls++;
+                this.liveCalls++;
+                this.totalInputTokens += inTokens;
+                _liveStatusState = {
+                    verifiedOnline: true,
+                    lastHttpOk: true,
+                    lastLatencyMs: Date.now() - t0,
+                    lastCheckedAt: new Date().toISOString(),
+                    lastError: null,
+                    activeSlotIndex: slot.index,
+                    activeSlotLabel: `${slot.label} (${slot.masked})`
+                };
+
+                const directives = new Map();
+                for (let i = 0; i < topSegs.length; i++) {
+                    const s = topSegs[i];
+                    const fb = fallbackMap.get(s.id);
+                    const opAns = ans[`seg_${i}_op`];
+                    const prAns = ans[`seg_${i}_prio`];
+                    const op = (opAns && Number(opAns.confidence ?? 0) >= this.confidenceThreshold && opAns.choice)
+                        ? opAns.choice
+                        : fb.operator;
+                    const prioScore = (prAns && Number(prAns.confidence ?? 0) >= this.confidenceThreshold)
+                        ? Number(prAns.score ?? fb.priorityScore)
+                        : fb.priorityScore;
+                    directives.set(s.id, {
+                        segmentId: s.id,
+                        operator: op,
+                        priorityScore: prioScore,
+                        priorityLabel: _scoreNumberToLabel(prioScore),
+                        source: 'gemini-decision-1'
+                    });
+                }
+                return { source: 'gemini-decision-1', directives, inputTokens: inTokens, outputTokens: 0, live: true };
+            } catch {
+                continue;
+            }
+        }
+        this.fallbackCalls++;
+        return { source: 'offline_deterministic_0clp', directives: fallbackMap, inputTokens: 0, outputTokens: 0, live: false };
+    }
+
+    /**
+     * Backward-compatible wrapper used by `train_neat.mjs` NEAT generation loop.
+     */
+    async evaluateGenerationState(state = {}, options = {}) {
+        const res = await this.evaluateWindow(state, options);
+        const tacticMap = {
+            sr50_straight_optimize: 'keep_current_route',
+            wallrun_north_east: 'flank_left_96u',
+            glide_32u_squeeze: 'widen_corner_arc',
+            door_use_timing: 'keep_current_route',
+            corner_tighten: 'widen_corner_arc',
+            momentum_preserve: 'keep_current_route'
+        };
+        return {
+            source: res.source,
+            tactic: tacticMap[res.targetTechnique] || 'keep_current_route',
+            regime: res.shavePriorityScore >= 2.5 ? 'fine_sr50_exploit' : 'high_novelty_escape',
+            interveneProb: res.answers.has_shave_opportunity.noul,
+            qualityScore: res.shavePriorityScore,
+            answers: res.answers
+        };
+    }
+
     async coachPlateau(telemetrySummary = {}, options = {}) {
         const res = await this.evaluateWindow(telemetrySummary, options);
         return {
@@ -284,31 +954,50 @@ export class GeminiDecisionCoach {
 }
 
 // Self-contained CLI smoke test (`node gemini_decision_coach.mjs --smoke-test`)
-if (process.argv.includes('--smoke-test')) {
+const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+if (isDirectRun && process.argv.includes('--smoke-test')) {
     const coach = new GeminiDecisionCoach();
-    const reqPayload = coach.buildDecisionRequest({
+    const sampleWindow = {
         map: 'E1M1',
         category: 'uv_speed',
-        tic: 140,
-        avgSpeed: 16.4,
-        stallTics: 0,
-        wallBonkTics: 0,
-        savedTics: 2
-    });
+        speed_bucket: 'sr40',
+        wall_alignment: 'north_wallrun_candidate',
+        door_or_gap_bucket: 'door_approach',
+        prng_combat_state: 'static',
+        turn_efficiency: 'micro_wobble'
+    };
+    const reqPayload = coach.buildDecisionRequest(sampleWindow);
     const keysValid = Object.keys(reqPayload.questions).every(k => /^[A-Za-z0-9_-]{1,64}$/.test(k));
-    const res = await coach.evaluateWindow({
-        map: 'E1M1',
-        category: 'uv_speed',
-        tic: 140,
-        avgSpeed: 16.4,
-        stallTics: 0,
-        wallBonkTics: 0,
-        savedTics: 2
-    });
+    const res = await coach.evaluateWindow(sampleWindow);
+    const keyInfo = getMaskedKeyInfo();
     console.log(JSON.stringify({
-        ok: Boolean(keysValid && res.answers?.best_macro?.choice && res.answers?.window_quality?.score),
+        ok: Boolean(
+            keysValid &&
+            res.answers?.has_shave_opportunity &&
+            res.answers?.lock_prng_combat &&
+            res.answers?.target_xdre_technique?.choice &&
+            res.answers?.shave_priority &&
+            res.answers?.search_radius?.choice
+        ),
+        liveConnected: res.source === 'gemini-decision-1',
+        latencyMs: res.latencyMs,
+        inputTokens: res.inputTokens,
+        outputTokens: res.outputTokens,
+        keyConfigured: keyInfo.configured,
+        keySource: keyInfo.source,
         status: getCoachStatus(),
         keysValid,
-        sampleDecision: res
+        sampleDecision: {
+            source: res.source,
+            confident: res.confident,
+            hasShaveOpportunity: res.hasShaveOpportunity,
+            lockPrngCombat: res.lockPrngCombat,
+            targetTechnique: res.targetTechnique,
+            shavePriorityLabel: res.shavePriorityLabel,
+            shavePriorityScore: res.shavePriorityScore,
+            searchRadius: res.searchRadius,
+            fallbackReason: res.fallbackReason || null,
+            answers: res.answers
+        }
     }, null, 2));
 }

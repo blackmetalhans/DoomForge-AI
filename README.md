@@ -1,8 +1,21 @@
-# 🔥 DoomForge AI v4.0
+# 🔥 DoomForge AI v4.5
 
-> **The Next-Generation Deterministic Vanilla Doom v1.9 TAS Studio, XDRE-Killer Tic Workbench, Live Manual Takeover & Neuroevolution Engine (`0` external npm/pip dependencies · `$0.00` runtime cost).**
+![DoomForge AI Banner](./docs/img/hero.jpg)
+
+[![CI](https://github.com/blackmetalhans/Doom1-TAS-IA/actions/workflows/ci.yml/badge.svg)](https://github.com/blackmetalhans/Doom1-TAS-IA/actions/workflows/ci.yml)
+![Tests](https://img.shields.io/badge/tests-46%2F46-brightgreen)
+![Node](https://img.shields.io/badge/node-%E2%89%A518-339933?logo=node.js&logoColor=white)
+![License](https://img.shields.io/badge/license-GPL--2.0-blue)
+![Doom](https://img.shields.io/badge/Doom-Vanilla%20v1.9-red)
+[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/punkito)
+
+> **The Next-Generation Deterministic Vanilla Doom v1.9 TAS Studio, XDRE-Killer Tic Workbench, Live Manual Takeover & Neuroevolution Engine (`0` pip dependencies, a single optional npm package for the AI coach · `$0.00` runtime cost).**
 
 **[🇪🇸 Leer documentación en Español](./README-es.md)**
+
+> **Visor 3D con texturas, flats y colormap reales del WAD** (wad_textures.mjs):
+>
+> ![E1M1 textured 3D view](./docs/img/viewer_3d.png)
 
 ![DoomForge AI v4.0 Live 3D WAD Studio + Vector Radar + XDRE Workbench](./docs/doomforge_demo.gif)
 
@@ -65,7 +78,7 @@ Both the **Native Desktop Applet (`doomforge_applet.py`, `1180x660`)** and the *
 ## 🚀 Quickstart (Zero External Dependencies)
 
 ### Requirements
-- **Node.js `>= 18`** (uses built-in ES modules & WebAssembly; **0 npm packages required**).
+- **Node.js `>= 18`** (built-in ES modules & WebAssembly). Run `npm install` once: the only dependency is `@google/genai`, used solely by the optional AI coach; everything else works offline.
 - **Python `>= 3.9`** (uses standard library `tkinter`, `urllib`, `zipfile`; **0 pip packages required**).
 - **Your own legal IWADs:** Copy `doom1.wad` (The Ultimate Doom) and/or `doom2.wad` (Doom II) — plus optional `plutonia.wad` / `tnt.wad` — into `./assets/` (or set `DOOMWADDIR`). *Proprietary `.wad` files are strictly git-ignored.*
 
@@ -126,7 +139,11 @@ Every candidate mutation is validated directly against Chocolate Doom WASM linea
 
 ## 🧠 Optional `gemini-decision-1` AI Coach (`$0.00` Offline-First)
 
-DoomForge AI runs **100% offline at `$0.00` cost** out-of-the-box via its deterministic local heuristic (`Offline Determinista $0`). If you optionally set `GEMINI_API_KEY`, `gemini_decision_coach.mjs` queries **`gemini-decision-1`** via `@google/genai` (`httpOptions: { apiVersion: "v1beta" }`, `ai.decisions.create`) using 3 typed zero-output-token decisions (`is_stuck_or_desync` `noul`, `best_macro` `choice`, `window_quality` `score`) gated at `confidence >= 0.70`, falling back seamlessly to offline mode whenever no key or network is present.
+DoomForge AI runs **100% offline at `$0.00` cost** out-of-the-box via its deterministic local heuristic (`Offline Determinista $0`). If you optionally set `GEMINI_API_KEY`, `gemini_decision_coach.mjs` queries **`gemini-decision-1`** via `@google/genai` (`httpOptions: { apiVersion: "v1beta" }`, `ai.decisions.create`) using 5 typed zero-output-token decisions per telemetry window (`has_shave_opportunity`, `lock_prng_combat`, `target_xdre_technique`, `shave_priority`, `search_radius`) gated at `confidence >= 0.70`. It supports a pool of keys (`GEMINI_API_KEY_1..N`) with round-robin failover, and falls back seamlessly to offline mode whenever no key or network is present. Copy `.env.example` to `.env` to configure it.
+
+## ☕ Support
+
+If DoomForge AI saves you tics, you can [buy me a coffee](https://buymeacoffee.com/punkito).
 
 ## 📜 License
 

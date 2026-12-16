@@ -221,6 +221,7 @@ def fetch_reference_candidates(
                 if p.exists() and is_valid_vanilla_109_lmp(p.read_bytes(), map_name, cat_norm, wad_slug):
                     valid.append(it)
             if valid:
+                valid.sort(key=lambda x: (int(x.get("estimatedTics") or 10**9), int(x.get("bytes") or 10**9)))
                 return valid[:max_candidates]
         except Exception:
             pass
@@ -239,15 +240,28 @@ def fetch_reference_candidates(
     else:
         ordered = all_demos
 
-    def engine_rank(d: dict) -> int:
+    def demo_rank(d: dict):
         eng = (d.get("engine") or "").lower()
         if any(w in eng for w in ("doom v1.9", "doom2 v1.9", "final doom", "chocolate", "cndoom", "cl2", "cl3", "cl4", "complevel 2", "complevel 3", "complevel 4")):
-            return 0
-        if any(w in eng for w in ("prboom", "dsda", "crispy")):
-            return 1
-        return 2
+            er = 0
+        elif any(w in eng for w in ("prboom", "dsda", "crispy")):
+            er = 1
+        else:
+            er = 2
+        # Prefer fastest valid demo time (in seconds/tics) within compatible engines
+        t_raw = d.get("time") or ""
+        t_sec = 10**9
+        try:
+            parts = str(t_raw).strip().split(":")
+            if len(parts) == 2:
+                t_sec = float(parts[0]) * 60.0 + float(parts[1])
+            elif len(parts) == 1 and parts[0]:
+                t_sec = float(parts[0])
+        except Exception:
+            pass
+        return (t_sec, er)
 
-    ordered.sort(key=engine_rank)
+    ordered.sort(key=demo_rank)
     catalog = load_registered_wads()
     cl = catalog.get(wad_slug, {}).get("complevel", 3 if wad_slug == "doom" else (4 if wad_slug in ("plutonia", "tnt") else 2))
 

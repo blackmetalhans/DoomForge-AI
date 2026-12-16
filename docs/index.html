@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DoomForge AI — Estudio TAS determinista para Doom v1.9</title>
+<meta name="description" content="Estudio TAS para Doom v1.9: shaver con conocimiento de PRNG, editor de tics XDRE, toma de control manual y coach gemini-decision-1 offline-first.">
+<meta property="og:title" content="DoomForge AI">
+<meta property="og:description" content="Estudio TAS determinista para Doom v1.9 sobre Chocolate Doom WASM.">
+<meta property="og:image" content="img/social_preview.jpg">
+<meta name="theme-color" content="#0b101b">
+<link rel="icon" href="img/logo.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Saltar al contenido</a>
+<header class="nav"><div class="in">
+  <a class="brand" href="#top"><img src="img/logo.png" alt="" onerror="this.style.display='none'">DoomForge AI</a>
+  <nav aria-label="Principal">
+    <a href="#tutorial">Tutorial</a><a href="#fisicas">Físicas TAS</a><a href="#compat">Compatibilidad</a><a href="#coach">Coach IA</a>
+    <a href="https://github.com/blackmetalhans/Doom1-TAS-IA">GitHub</a>
+  </nav>
+</div></header>
+
+<div class="hero" id="top"><div class="wrap">
+  <h1>Forja tics.<br>Gana segundos.</h1>
+  <p>Estudio TAS determinista para Doom v1.9: shaver que respeta el PRNG, editor de tics estilo XDRE, toma de control manual y un coach de IA que funciona incluso sin conexión.</p>
+  <a class="btn primary" href="#tutorial">Tu primer TAS en 5 minutos</a>
+  <a class="btn" href="https://github.com/blackmetalhans/Doom1-TAS-IA">Ver en GitHub</a>
+  <a class="btn coffee" href="https://buymeacoffee.com/punkito">☕ Invítame un café</a>
+</div></div>
+
+<main id="main">
+<section id="tutorial"><div class="wrap">
+  <h2>Tu primer TAS en 5 minutos</h2>
+  <p class="lead">Del modo Simple al modo Pro en cuatro pasos. Necesitas tu propio <code>doom1.wad</code> en <code>assets/</code>.</p>
+  <pre><code>npm install
+node server_tas.mjs      # abre http://127.0.0.1:8080</code></pre>
+  <div class="grid steps">
+    <article class="card step"><img src="img/step1.jpg" alt="Cargar una demo" onerror="this.style.display='none'"><h3>Carga una demo</h3><p>Elige <code>E1M1</code> y la categoría <code>uv_speed</code>. Descarga una semilla humana de DSDA con el botón del archivo.</p></article>
+    <article class="card step"><img src="img/step2.jpg" alt="Optimizar tics" onerror="this.style.display='none'"><h3>Auto-Optimizar (Shave)</h3><p>Pulsa <strong>⚡ Auto-Optimize</strong>. El shaver recorta tics desde la salida hacia atrás y conserva el PRNG.</p></article>
+    <article class="card step"><img src="img/step3.jpg" alt="Exportar" onerror="this.style.display='none'"><h3>Revisa en 3D</h3><p>Usa <kbd>Espacio</kbd>, <kbd>←</kbd>/<kbd>→</kbd> y <kbd>P</kbd> (modo Pro) para inspeccionar tic a tic.</p></article>
+    <article class="card step"><h3>Exporta el <code>.lmp</code></h3><p>En la pestaña <strong>4. Export</strong> verifica el formato v1.9 (<code>byte[0] == 109</code>) y guarda la demo.</p></article>
+  </div>
+</div></section>
+
+<section id="fisicas"><div class="wrap">
+  <h2>Guía de físicas Doom TAS</h2>
+  <p class="lead">Lo mínimo para entender qué optimiza la herramienta.</p>
+  <div class="grid">
+    <div class="card"><h3>35 Hz y tics</h3><p>Doom simula 35 tics por segundo. Cada tic lleva <code>FWD</code>, <code>SIDE</code>, <code>TURN</code> y botones.</p></div>
+    <div class="card"><h3>SR40 vs SR50</h3><p>SR40 corre recto con strafe 40. SR50 usa FWD=50 y SIDE=±50 (≈23.6 u/tic, +41%). En Vanilla, SIDE=50 obliga a <code>TURN=0</code>.</p></div>
+    <div class="card"><h3>Wallrun</h3><p>Con paredes alineadas al norte o este, <code>P_SlideMove</code> duplica el impulso: ráfagas de más de 33 u/tic.</p></div>
+    <div class="card"><h3>Glide de 32u</h3><p>Alinear al BAM cardinal y empujar con <code>FWD=4</code> pasa el cuerpo de 32 u por huecos de 32 u.</p></div>
+    <div class="card"><h3>Door boost</h3><p>Pulsar USE en el flanco de subida más temprano abre antes la puerta y ahorra tics de espera.</p></div>
+    <div class="card"><h3>PRNG y desyncs</h3><p>Cambiar un tic puede mover <code>prndindex</code> y alterar el combate. El shaver lo vigila; <code>verify</code> comprueba run1 == run2.</p></div>
+  </div>
+</div></section>
+
+<section id="compat"><div class="wrap">
+  <h2>Matriz de compatibilidad</h2>
+  <div class="filters"><label for="q" class="lead" style="margin:0;align-self:center">Filtrar:</label><input id="q" type="search" placeholder="doom2, plutonia, complevel…" aria-label="Filtrar tabla"></div>
+  <table id="tbl"><thead><tr><th>Elemento</th><th>Tipo</th><th>Estado</th><th>Notas</th></tr></thead><tbody>
+    <tr><td>doom.wad / doom1.wad</td><td>IWAD</td><td class="ok">Soportado</td><td>E1M1–E4M9. Aporta tu propio archivo.</td></tr>
+    <tr><td>doom2.wad</td><td>IWAD</td><td class="ok">Soportado</td><td>MAP01–MAP32.</td></tr>
+    <tr><td>plutonia.wad / tnt.wad</td><td>IWAD</td><td class="warn">Vía DSDA</td><td>Botón <code>+WAD DSDA</code>.</td></tr>
+    <tr><td>PWAD Vanilla (scythe, av, hr…)</td><td>PWAD</td><td class="warn">Parcial</td><td>Solo mapas compatibles con Vanilla.</td></tr>
+    <tr><td>.lmp v1.9</td><td>Demo</td><td class="ok">Soportado</td><td>Primer byte 109.</td></tr>
+    <tr><td>-complevel 2 / 3</td><td>Compatibilidad</td><td class="ok">Soportado</td><td>Doom v1.9 Vanilla.</td></tr>
+    <tr><td>-complevel 9 (Boom)</td><td>Compatibilidad</td><td class="no">Verificación externa</td><td>Usa <code>dsda-doom.exe</code> (<code>DSDA_DOOM_EXE</code>).</td></tr>
+  </tbody></table>
+</div></section>
+
+<section id="coach"><div class="wrap">
+  <h2>Coach <code>gemini-decision-1</code></h2>
+  <p class="lead">Offline primero, costo $0. Con una llave opcional consulta la Decisions API.</p>
+  <ul style="margin-left:20px">
+    <li>5 decisiones por ventana: oportunidad de shave, bloqueo de PRNG, técnica XDRE, prioridad y radio de búsqueda.</li>
+    <li>Umbral de confianza ≥ 0.70; si no se cumple, usa el motor determinista local.</li>
+    <li>Pool de llaves con rotación: <code>GEMINI_API_KEY_1..N</code> en tu <code>.env</code>.</li>
+  </ul>
+</div></section>
+</main>
+
+<footer><div class="wrap">
+  DoomForge AI · GPL-2.0 · Trae tus propios IWAD ·
+  <a href="https://github.com/blackmetalhans/Doom1-TAS-IA">GitHub</a> ·
+  <a href="https://buymeacoffee.com/punkito">☕ Buy Me a Coffee</a>
+</div></footer>
+
+<script>
+document.getElementById('q').addEventListener('input',e=>{
+  const v=e.target.value.toLowerCase();
+  document.querySelectorAll('#tbl tbody tr').forEach(r=>{r.hidden=!r.textContent.toLowerCase().includes(v)});
+});
+</script>
+</body>
+</html>

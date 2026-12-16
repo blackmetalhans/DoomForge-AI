@@ -18,6 +18,7 @@ const state = {
     currentTic: 1,
     totalTics: 1,
     playing: false,
+    playSpeed: 1,
     proOpen: false,
     takeoverActive: false,
     takeoverStartTic: 1,
@@ -31,7 +32,13 @@ const state = {
     stats: { kills: 0, totalKills: 0, secrets: 0, totalSecrets: 0 },
     savedTics: 0,
     desync: false,
-    coachStatus: null
+    coachStatus: null,
+    lastCoachDecision: null,
+    cursorPrng: null,
+    ghostMeta: null,
+    ghostTrace: null,
+    useWadTextures: (typeof localStorage !== 'undefined' && localStorage.getItem('doomforge_wad_tex') === '1'),
+    complevel: 3
 };
 
 const MACROS_UI = [
@@ -58,9 +65,71 @@ const imgData = offCtx.createImageData(320, 200);
 
 const miniCanvas = el('minimapCanvas');
 const miniCtx = miniCanvas.getContext('2d');
+const miniCacheCanvas = document.createElement('canvas');
+miniCacheCanvas.width = miniCanvas.width;
+miniCacheCanvas.height = miniCanvas.height;
+const miniCacheCtx = miniCacheCanvas.getContext('2d');
+let miniCacheKey = '';
+
+function setConnStatus(mode) {
+    const dot = el('statusDot');
+    if (!dot) return;
+    dot.className = 'status-dot' + (mode ? ' ' + mode : '');
+}
 
 function setStatus(msg) {
     el('statusLine').textContent = msg;
+}
+
+let toastTimer = null;
+function toast(msg) {
+    const t = el('toast');
+    if (!t) return;
+    t.textContent = msg;
+    t.style.opacity = '1';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.style.opacity = '0'; }, 2200);
+}
+
+function updateHistoryButtons(h) {
+    if (!h) return;
+    el('btnUndo').disabled = !(h.undo > 0);
+    el('btnRedo').disabled = !(h.redo > 0);
+    el('undoCount').textContent = h.undo > 0 ? `(${h.undo})` : '';
+    el('redoCount').textContent = h.redo > 0 ? `(${h.redo})` : '';
+}
+
+async function doHistory(kind) {
+    const res = await apiJson(`/api/${kind}`, 'POST', {});
+    if (res.ok && res.state) {
+        applyFullState(res.state);
+        toast(kind === 'undo' ? '↶ Edición deshecha' : '↷ Edición rehecha');
+    } else if (res.error) {
+        toast(res.error);
+    }
+    updateHistoryButtons(res);
+}
+
+function renderCoachDecision(d) {
+    if (!d) return;
+    state.lastCoachDecision = d;
+    const out = el('coachOutput');
+    const grid = el('coachGrid');
+    const btn = el('btnApplyCoach');
+    if (out) {
+        out.textContent = `[${d.source}] ${d.confident ? 'Confianza OK' : 'Fallback'} · ${d.latencyMs ?? 0}ms · 0 tokens salida`;
+    }
+    if (grid) {
+        const oppConf = Math.round((d.answers?.has_shave_opportunity?.confidence || 0) * 100);
+        grid.innerHTML = [
+            `<div class="coach-item"><b>Shave Opp</b>${d.hasShaveOpportunity ? 'SÍ' : 'NO'} (${oppConf}%)</div>`,
+            `<div class="coach-item"><b>PRNG Lock</b>${d.lockPrngCombat ? 'BLOQUEADO' : 'LIBRE'}</div>`,
+            `<div class="coach-item"><b>Técnica</b>${d.targetTechnique || d.selectedMacro || '-'}</div>`,
+            `<div class="coach-item"><b>Prioridad</b>${d.shavePriorityLabel || d.quality || '-'}</div>`,
+            `<div class="coach-item" style="grid-column:span 2"><b>Radio</b>${d.searchRadius || 'medium_8_tics'}</div>`
+        ].join('');
+    }
+    if (btn) btn.disabled = false;
 }
 
 function populateMapOptions(wadValue, keepMap = null) {
@@ -112,7 +181,27 @@ async function apiJson(url, method = 'GET', body = null) {
 /**
  * 60 FPS Client-Side WAD 2.5D Portal Renderer (320x200 -> scaled cleanly to Canvas)
  */
+let texFrameSeq = 0;
+let texFrameTimer = null;
+function renderWadTextureFrame(tic) {
+    const seq = ++texFrameSeq;
+    clearTimeout(texFrameTimer);
+    texFrameTimer = setTimeout(() => {
+        const img = new Image();
+        img.onload = () => {
+            if (seq !== texFrameSeq || !state.useWadTextures) return;
+            ctx3d.imageSmoothingEnabled = false;
+            ctx3d.drawImage(img, 0, 0, canvas3d.width, canvas3d.height);
+        };
+        img.src = `/api/frame?tic=${tic}&hud=0&w=320&h=200&r=${state.revision}&t=${Date.now()}`;
+    }, state.playing ? 70 : 12);
+}
+
 function render3DViewport() {
+    if (state.useWadTextures) {
+        renderWadTextureFrame(state.currentTic);
+        if (!state.scene3d) return;
+    }
     const scene = state.scene3d;
     const W = 320;
     const H = 200;
@@ -147,34 +236,64 @@ function render3DViewport() {
     const focal = (W * 0.5) / halfFov;
     const halfH = H * 0.5;
 
-    // Estimate floor Z from nearest wall sector if pt.z isn't set
+    // Estimate floor Z from nearest linedef segment + world-space side check
     let floorZ = Number.isFinite(pt.z) ? pt.z : 0;
     if (!Number.isFinite(pt.z)) {
         let bestD = 1e12;
         for (let i = 0; i < scene.walls.length; i++) {
             const w = scene.walls[i];
-            const mx = (w.x1 + w.x2) * 0.5 - px;
-            const my = (w.y1 + w.y2) * 0.5 - py;
-            const d = mx * mx + my * my;
+            const vx = w.x2 - w.x1;
+            const vy = w.y2 - w.y1;
+            const lenSq = vx * vx + vy * vy || 1;
+            let t = ((px - w.x1) * vx + (py - w.y1) * vy) / lenSq;
+            if (t < 0) t = 0;
+            else if (t > 1) t = 1;
+            const dx = px - (w.x1 + t * vx);
+            const dy = py - (w.y1 + t * vy);
+            const d = dx * dx + dy * dy;
             if (d < bestD) {
                 bestD = d;
-                floorZ = scene.sectors[w.s1]?.floor || 0;
+                const crossW = vx * (py - w.y1) - vy * (px - w.x1);
+                const sIdx = (crossW <= 0 || w.s2 < 0) ? w.s1 : w.s2;
+                floorZ = scene.sectors[sIdx]?.floor || 0;
             }
         }
     }
     const eyeZ = floorZ + 41.0;
 
+    const zNear = 1.0;
     const camWalls = [];
     for (let i = 0; i < scene.walls.length; i++) {
         const w = scene.walls[i];
         const dx1 = w.x1 - px, dy1 = w.y1 - py;
         const dx2 = w.x2 - px, dy2 = w.y2 - py;
-        const z1 = dx1 * dirX + dy1 * dirY;
-        const z2 = dx2 * dirX + dy2 * dirY;
-        if (z1 <= 1.0 && z2 <= 1.0) continue;
-        const x1 = dx1 * dirY - dy1 * dirX;
-        const x2 = dx2 * dirY - dy2 * dirX;
-        camWalls.push({ w, x1, z1, x2, z2 });
+        let z1 = dx1 * dirX + dy1 * dirY;
+        let z2 = dx2 * dirX + dy2 * dirY;
+        if (z1 <= zNear && z2 <= zNear) continue;
+        let x1 = dx1 * dirY - dy1 * dirX;
+        let x2 = dx2 * dirY - dy2 * dirX;
+        let u1 = 0.0;
+        let u2 = w.len;
+
+        if (z1 < zNear) {
+            const frac = (zNear - z1) / (z2 - z1);
+            x1 = x1 + frac * (x2 - x1);
+            u1 = u1 + frac * (u2 - u1);
+            z1 = zNear;
+        } else if (z2 < zNear) {
+            const frac = (zNear - z2) / (z1 - z2);
+            x2 = x2 + frac * (x1 - x2);
+            u2 = u2 + frac * (u1 - u2);
+            z2 = zNear;
+        }
+
+        const wdx = w.x2 - w.x1;
+        const wdy = w.y2 - w.y1;
+        const crossW = wdx * (py - w.y1) - wdy * (px - w.x1);
+        const frontIsS1 = (crossW <= 0 || w.s2 < 0);
+        const fSec = scene.sectors[frontIsS1 ? w.s1 : w.s2] || scene.sectors[0];
+        const bSec = w.s2 >= 0 ? scene.sectors[frontIsS1 ? w.s2 : w.s1] : null;
+        camWalls.push({ w, x1, z1, x2, z2, u1, u2, fSec, bSec, frontIsS1 });
     }
 
     const zBuf = new Float32Array(W);
@@ -194,13 +313,16 @@ function render3DViewport() {
             const t = (raySlope * cw.z1 - cw.x1) / denom;
             if (t < 0.0 || t > 1.0) continue;
             const dist = cw.z1 + t * vz;
-            if (dist <= 2.0) continue;
+            if (dist <= zNear) continue;
 
-            const cross = cw.x1 * cw.z2 - cw.z1 * cw.x2;
-            const frontIsS1 = cross >= 0 || cw.w.s2 < 0;
-            const fSec = scene.sectors[frontIsS1 ? cw.w.s1 : cw.w.s2] || scene.sectors[0];
-            const bSec = cw.w.s2 >= 0 ? scene.sectors[frontIsS1 ? cw.w.s2 : cw.w.s1] : null;
-            hits.push({ dist, u: t * cw.w.len, w: cw.w, fSec, bSec, frontIsS1 });
+            hits.push({
+                dist,
+                u: cw.u1 + t * (cw.u2 - cw.u1),
+                w: cw.w,
+                fSec: cw.fSec,
+                bSec: cw.bSec,
+                frontIsS1: cw.frontIsS1
+            });
         }
 
         hits.sort((a, b) => a.dist - b.dist);
@@ -389,26 +511,58 @@ function renderMinimap() {
     const lines = state.linedefs || [];
     if (lines.length === 0) return;
 
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const l of lines) {
-        minX = Math.min(minX, l[0], l[2]);
-        maxX = Math.max(maxX, l[0], l[2]);
-        minY = Math.min(minY, l[1], l[3]);
-        maxY = Math.max(maxY, l[1], l[3]);
+    const cacheKey = `${state.wad}::${state.map}::${lines.length}`;
+    if (miniCacheKey !== cacheKey || !miniCanvas._proj) {
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (const l of lines) {
+            minX = Math.min(minX, l[0], l[2]);
+            maxX = Math.max(maxX, l[0], l[2]);
+            minY = Math.min(minY, l[1], l[3]);
+            maxY = Math.max(maxY, l[1], l[3]);
+        }
+        const pad = 8;
+        const scale = Math.min((W - pad * 2) / Math.max(1, maxX - minX), (H - pad * 2) / Math.max(1, maxY - minY));
+        const tx = x => pad + (x - minX) * scale;
+        const ty = y => H - pad - (y - minY) * scale;
+        miniCanvas._proj = { minX, minY, scale, pad, H };
+
+        miniCacheCtx.clearRect(0, 0, W, H);
+        miniCacheCtx.lineWidth = 1;
+        for (const l of lines) {
+            miniCacheCtx.strokeStyle = l[4] === 3 ? '#f87171' : (l[4] === 2 ? '#fbbf24' : '#334e7b');
+            miniCacheCtx.beginPath();
+            miniCacheCtx.moveTo(tx(l[0]), ty(l[1]));
+            miniCacheCtx.lineTo(tx(l[2]), ty(l[3]));
+            miniCacheCtx.stroke();
+        }
+        miniCacheKey = cacheKey;
     }
-    const pad = 8;
-    const scale = Math.min((W - pad * 2) / Math.max(1, maxX - minX), (H - pad * 2) / Math.max(1, maxY - minY));
+
+    miniCtx.drawImage(miniCacheCanvas, 0, 0);
+    const { minX, minY, scale, pad } = miniCanvas._proj;
     const tx = x => pad + (x - minX) * scale;
     const ty = y => H - pad - (y - minY) * scale;
-    miniCanvas._proj = { minX, minY, scale, pad, H };
 
-    miniCtx.lineWidth = 1;
-    for (const l of lines) {
-        miniCtx.strokeStyle = l[4] === 3 ? '#f87171' : (l[4] === 2 ? '#fbbf24' : '#334e7b');
+    if (Array.isArray(state.ghostTrace) && state.ghostTrace.length > 1) {
+        miniCtx.save();
+        miniCtx.strokeStyle = '#e879f9';
+        miniCtx.lineWidth = 1.4;
+        miniCtx.setLineDash([3, 2]);
         miniCtx.beginPath();
-        miniCtx.moveTo(tx(l[0]), ty(l[1]));
-        miniCtx.lineTo(tx(l[2]), ty(l[3]));
+        for (let i = 0; i < state.ghostTrace.length; i++) {
+            const p = state.ghostTrace[i];
+            if (i === 0) miniCtx.moveTo(tx(p.x), ty(p.y));
+            else miniCtx.lineTo(tx(p.x), ty(p.y));
+        }
         miniCtx.stroke();
+        miniCtx.restore();
+        const gCur = state.ghostTrace[Math.min(state.ghostTrace.length - 1, Math.max(0, state.currentTic - 1))];
+        if (gCur) {
+            miniCtx.fillStyle = '#e879f9';
+            miniCtx.beginPath();
+            miniCtx.arc(tx(gCur.x), ty(gCur.y), 3.0, 0, Math.PI * 2);
+            miniCtx.fill();
+        }
     }
 
     if (state.trace.length > 1) {
@@ -447,7 +601,7 @@ function updateHUDAndTable() {
         stEl.textContent = 'DESYNC';
         stEl.className = 'kpi-val bad';
     } else {
-        stEl.textContent = state.savedTics > 0 ? `OK (-${state.savedTics}t)` : 'OK (v1.9)';
+        stEl.textContent = state.savedTics > 0 ? `OK (+${state.savedTics}t)` : 'OK (v1.9)';
         stEl.className = 'kpi-val ok';
     }
 
@@ -455,29 +609,78 @@ function updateHUDAndTable() {
     slider.max = String(total);
     slider.value = String(cur);
 
-    // Populate 9-row XDRE table centered on Tic T
-    const tbody = el('xdreBody');
-    tbody.innerHTML = '';
-    const start = Math.max(1, Math.min(Math.max(1, total - 8), cur - 4));
-    const end = Math.min(total, start + 8);
-    for (let t = start; t <= end; t++) {
-        const cmd = state.tics[t - 1] || { forwardmove: 0, sidemove: 0, angleturn: 0, buttons: 0 };
-        const trPt = state.trace[t - 1] || { speed: 0, prndIndex: 0 };
-        const btnTxt = `${(cmd.buttons & 2) ? 'U' : ''}${(cmd.buttons & 1) ? 'A' : ''}` || '-';
-        const row = document.createElement('tr');
-        if (t === cur) row.className = 'active-tic';
-        row.innerHTML = `<td>${t}</td><td>${cmd.forwardmove}</td><td>${cmd.sidemove}</td><td>${cmd.angleturn}</td><td>${btnTxt}</td><td>${(trPt.speed || 0).toFixed(1)}</td><td>#${trPt.prndIndex ?? 0}</td>`;
-        row.addEventListener('click', () => setCursorTic(t, true));
-        tbody.appendChild(row);
+    const ov = el('hud3dOverlay');
+    if (ov) {
+        const ang = Math.round(((pt.angleDeg ?? 0) % 360 + 360) % 360);
+        const spd = pt.speed || 0;
+        const tech = spd >= 32.5 ? 'WALLRUN' : (spd >= 23.0 ? 'SR50' : (spd >= 16.0 ? 'SR40' : ''));
+        let ghostDeltaHtml = '';
+        if (Array.isArray(state.ghostTrace) && state.ghostTrace.length > 0) {
+            const gPt = state.ghostTrace[Math.min(state.ghostTrace.length - 1, cur - 1)];
+            if (gPt) {
+                const distDelta = Math.round(Math.hypot((pt.x || 0) - gPt.x, (pt.y || 0) - gPt.y));
+                const tDelta = state.ghostMeta ? (total - state.ghostMeta.totalTics) : 0;
+                const tTxt = tDelta === 0 ? '0t' : (tDelta > 0 ? `+${tDelta}t` : `${tDelta}t`);
+                ghostDeltaHtml = ` · <span style="color:#e879f9">👻 ${tTxt} (${distDelta}u)</span>`;
+            }
+        }
+        ov.innerHTML = `X:${Math.round(pt.x || 0)} Y:${Math.round(pt.y || 0)} · ${ang}°${tech ? ` · <b>${tech}</b>` : ''}${ghostDeltaHtml}`;
     }
 
-    const curCmd = state.tics[cur - 1];
-    if (curCmd) {
-        el('editFwd').value = curCmd.forwardmove;
-        el('editSide').value = curCmd.sidemove;
-        el('editTurn').value = curCmd.angleturn;
-        el('editUse').checked = (curCmd.buttons & 2) !== 0;
-        el('editAtk').checked = (curCmd.buttons & 1) !== 0;
+    if (state.proOpen) {
+        // Populate 9-row XDRE table centered on Tic T only when Pro Drawer is visible
+        const tbody = el('xdreBody');
+        tbody.innerHTML = '';
+        const start = Math.max(1, Math.min(Math.max(1, total - 8), cur - 4));
+        const end = Math.min(total, start + 8);
+        for (let t = start; t <= end; t++) {
+            const cmd = state.tics[t - 1] || { forwardmove: 0, sidemove: 0, angleturn: 0, buttons: 0 };
+            const trPt = state.trace[t - 1] || { speed: 0, prndIndex: 0 };
+            const prevPt = state.trace[Math.max(0, t - 2)] || trPt;
+            const btnTxt = `${(cmd.buttons & 2) ? 'U' : ''}${(cmd.buttons & 1) ? 'A' : ''}` || '-';
+            const spdT = trPt.speed || 0;
+            const isWallrun = spdT >= 32.5;
+            const isSr50 = Math.abs(cmd.forwardmove) === 50 && Math.abs(cmd.sidemove) === 50 && cmd.angleturn === 0;
+            const isSr40 = !isSr50 && Math.abs(cmd.forwardmove) === 50 && Math.abs(cmd.sidemove) >= 40;
+            const isTurnLoss = cmd.angleturn !== 0 && Math.abs(cmd.sidemove) >= 40;
+            const tags = [];
+            if (isWallrun) tags.push('<span class="tag-pill wall">WALL</span>');
+            else if (isSr50) tags.push('<span class="tag-pill sr50">SR50</span>');
+            else if (isSr40) tags.push('<span class="tag-pill">SR40</span>');
+            if (isTurnLoss) tags.push('<span class="tag-pill ev">T-LOSS</span>');
+            if (cmd.buttons & 2) tags.push('<span class="tag-pill ev">USE</span>');
+            if (cmd.buttons & 1) tags.push('<span class="tag-pill ev">ATK</span>');
+            if ((trPt.kills || 0) > (prevPt.kills || 0)) tags.push('<span class="tag-pill ev">KILL</span>');
+            if ((trPt.secrets || 0) > (prevPt.secrets || 0)) tags.push('<span class="tag-pill ev">SEC</span>');
+            if (t === total && state.exited) tags.push('<span class="tag-pill sr50">EXIT</span>');
+
+            const row = document.createElement('tr');
+            const cls = [t === cur ? 'active-tic' : '', isWallrun ? 'tic-wallrun' : (isSr50 ? 'tic-sr50' : ''), isTurnLoss ? 'tic-turnloss' : ''].filter(Boolean).join(' ');
+            if (cls) row.className = cls;
+            row.innerHTML = `<td>${t}</td><td>${cmd.forwardmove}</td><td>${cmd.sidemove}</td><td>${cmd.angleturn}</td><td>${btnTxt}</td><td>${spdT.toFixed(1)}</td><td>#${trPt.prndIndex ?? 0}</td><td>${tags.join(' ') || '-'}</td>`;
+            row.addEventListener('click', () => setCursorTic(t, true));
+            tbody.appendChild(row);
+        }
+
+        // Update PRNG Inspector (P_Random LUT)
+        const prngSum = el('prngSummary');
+        const prngRolls = el('prngRolls');
+        if (prngSum && prngRolls) {
+            const p = state.cursorPrng;
+            if (p && Array.isArray(p.rolls)) {
+                prngSum.textContent = `idx=${pt.prndIndex ?? p.prndIndex ?? 0} · Próximo Hitscan=${p.nextBulletDmg} HP · Proyectil=${p.nextProjMult}x`;
+                prngRolls.innerHTML = p.rolls.map(r => `<span class="prng-cell ${r.highRoll ? 'high' : ''}" title="idx ${r.index} | Hitscan ${r.bulletDmg} HP | Proj ${r.projMult}x">#${r.index}:${r.raw} (${r.bulletDmg})</span>`).join('');
+            }
+        }
+
+        const curCmd = state.tics[cur - 1];
+        if (curCmd) {
+            el('editFwd').value = curCmd.forwardmove;
+            el('editSide').value = curCmd.sidemove;
+            el('editTurn').value = curCmd.angleturn;
+            el('editUse').checked = (curCmd.buttons & 2) !== 0;
+            el('editAtk').checked = (curCmd.buttons & 1) !== 0;
+        }
     }
 
     if (state.coachStatus) {
@@ -495,6 +698,7 @@ async function fetchFullState() {
 
 function applyFullState(s) {
     if (!s || !s.map) return;
+    if (s.history) updateHistoryButtons(s.history);
     state.revision = s.revision || state.revision;
     state.wad = s.wad || state.wad;
     state.map = s.map || state.map;
@@ -506,6 +710,18 @@ function applyFullState(s) {
     state.savedTics = s.savedTics || 0;
     state.desync = Boolean(s.desync);
     state.coachStatus = s.coachStatus || state.coachStatus;
+    if (s.lastCoachDecision) renderCoachDecision(s.lastCoachDecision);
+    if (s.cursorPrng) state.cursorPrng = s.cursorPrng;
+    if (s.complevel) {
+        state.complevel = s.complevel;
+        if (el('complevelSelect')) el('complevelSelect').value = String(s.complevel);
+    }
+    if ('ghostMeta' in s) {
+        state.ghostMeta = s.ghostMeta;
+        if (!s.ghostMeta) state.ghostTrace = null;
+        if (el('ghostStatus')) el('ghostStatus').textContent = s.ghostMeta ? `Activo: ${s.ghostMeta.name}` : 'Sin ghost activo.';
+    }
+    if (Array.isArray(s.ghostTrace)) state.ghostTrace = s.ghostTrace;
     if (Array.isArray(s.tics)) state.tics = s.tics;
     if (Array.isArray(s.trace)) state.trace = s.trace;
     if (Array.isArray(s.waypoints)) state.waypoints = s.waypoints;
@@ -570,6 +786,7 @@ function initUI() {
         state.proOpen = !state.proOpen;
         el('workspace').classList.toggle('pro-open', state.proOpen);
         el('btnTogglePro').classList.toggle('btn-purple', state.proOpen);
+        if (state.proOpen) updateHUDAndTable();
     });
 
     document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -634,14 +851,70 @@ function initUI() {
     });
 
     // Transport controls
+    el('btnStepStart').addEventListener('click', () => setCursorTic(1, true));
     el('btnStepM10').addEventListener('click', () => setCursorTic(state.currentTic - 10, true));
     el('btnStepM1').addEventListener('click', () => setCursorTic(state.currentTic - 1, true));
     el('btnStepP1').addEventListener('click', () => setCursorTic(state.currentTic + 1, true));
     el('btnStepP10').addEventListener('click', () => setCursorTic(state.currentTic + 10, true));
+    el('btnStepEnd').addEventListener('click', () => setCursorTic(state.totalTics, true));
+    el('playSpeed').addEventListener('change', e => {
+        state.playSpeed = Number(e.target.value || 1);
+    });
     el('ticSlider').addEventListener('input', e => setCursorTic(Number(e.target.value), true));
     el('btnPlay').addEventListener('click', () => {
         state.playing = !state.playing;
         el('btnPlay').textContent = state.playing ? '⏸ Pause' : '▶ Play';
+    });
+
+    const chkTex = el('chkWadTextures');
+    if (chkTex) chkTex.checked = state.useWadTextures;
+    chkTex?.addEventListener('change', e => {
+        state.useWadTextures = e.target.checked;
+        try { localStorage.setItem('doomforge_wad_tex', state.useWadTextures ? '1' : '0'); } catch {}
+        render3DViewport();
+        toast(state.useWadTextures ? '🧱 Texturas WAD reales activadas' : '⚡ Modo 60 FPS vectorial activo');
+    });
+
+    el('btnGhostQuick')?.addEventListener('click', async () => {
+        const act = state.ghostMeta ? 'clear' : 'capture_current';
+        const res = await apiJson('/api/ghost', 'POST', { action: act });
+        if (res.ok && res.state) {
+            applyFullState(res.state);
+            toast(act === 'clear' ? '🧹 Ghost limpiado' : '👻 Ghost fijado del intento actual');
+        }
+    });
+
+    el('btnUndo').addEventListener('click', () => doHistory('undo'));
+    el('btnRedo').addEventListener('click', () => doHistory('redo'));
+
+    // Global TAS editor shortcuts when not typing in inputs or takeover mode
+    window.addEventListener('keydown', e => {
+        if (state.takeoverActive) return;
+        const tag = document.activeElement?.tagName;
+        if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+        if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ' && !e.shiftKey) { e.preventDefault(); doHistory('undo'); return; }
+        if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyY' || (e.code === 'KeyZ' && e.shiftKey))) { e.preventDefault(); doHistory('redo'); return; }
+
+        if (e.code === 'Space') {
+            e.preventDefault();
+            state.playing = !state.playing;
+            el('btnPlay').textContent = state.playing ? '⏸ Pause' : '▶ Play';
+        } else if (e.code === 'ArrowLeft') {
+            e.preventDefault();
+            setCursorTic(state.currentTic - (e.shiftKey ? 10 : 1), true);
+        } else if (e.code === 'ArrowRight') {
+            e.preventDefault();
+            setCursorTic(state.currentTic + (e.shiftKey ? 10 : 1), true);
+        } else if (e.code === 'Home') {
+            e.preventDefault();
+            setCursorTic(1, true);
+        } else if (e.code === 'End') {
+            e.preventDefault();
+            setCursorTic(state.totalTics, true);
+        } else if (e.code === 'KeyP') {
+            el('btnTogglePro').click();
+        }
     });
 
     // Minimap click -> jump to nearest trajectory tic
@@ -750,8 +1023,23 @@ function initUI() {
         el('coachOutput').textContent = 'Consultando gemini-decision-1...';
         const res = await apiJson('/api/run', 'POST', { action: 'coach' });
         if (res.ok && res.decision) {
-            const d = res.decision;
-            el('coachOutput').textContent = `[${d.source}] Macro: ${d.selectedMacro} | Calidad: ${d.quality} | Stuck: ${d.answers.is_stuck_or_desync.noul}`;
+            renderCoachDecision(res.decision);
+        }
+    });
+
+    el('btnApplyCoach')?.addEventListener('click', async () => {
+        const d = state.lastCoachDecision;
+        if (!d) return;
+        const radMap = { tight_3_tics: 3, medium_8_tics: 8, wide_15_tics: 15 };
+        const span = radMap[d.searchRadius] || 8;
+        const tech = d.targetTechnique || 'sr50_straight_optimize';
+        setStatus(`✨ Aplicando sugerencia Coach (${tech}, ${span} tics)...`);
+        const res = await apiJson('/api/splice', 'POST', {
+            ops: [{ op: 'bruteforce_window', startTic: state.currentTic, endTic: state.currentTic + span }]
+        });
+        if (res.ok && res.state) {
+            applyFullState(res.state);
+            toast(`✨ Ventana [${state.currentTic}..${state.currentTic + span}] optimizada (${tech})`);
         }
     });
 
@@ -796,10 +1084,42 @@ function initUI() {
     });
 
     el('btnVerifyRun').addEventListener('click', async () => {
-        const res = await apiJson('/api/run', 'POST', { action: 'verify' });
+        const cl = Number(el('complevelSelect')?.value || 3);
+        const res = await apiJson('/api/run', 'POST', { action: 'verify', complevel: cl });
         if (res.ok) {
-            el('exportLog').textContent = `Verificado: ${res.verified ? 'DETERMINISTA 100% (run1==run2)' : 'DESYNC'} | Exited=${res.exited} @ Tic ${res.exitTic || '-'}`;
+            el('exportLog').textContent = `Verificado (cl${res.complevel || cl}): ${res.verified ? 'DETERMINISTA 100% (run1==run2)' : 'DESYNC'} | Exited=${res.exited} @ Tic ${res.exitTic || '-'}${res.dsdaExeFound ? ' | dsda-doom.exe OK' : ''}`;
         }
+    });
+
+    el('btnPlayDsda')?.addEventListener('click', async () => {
+        const cl = Number(el('complevelSelect')?.value || 3);
+        const res = await apiJson('/api/run', 'POST', { action: 'play_dsda', complevel: cl });
+        if (res.ok) {
+            el('exportLog').textContent = `Lanzado en dsda-doom.exe (-complevel ${res.complevel})`;
+            toast(`▶ Lanzado en dsda-doom (cl${res.complevel})`);
+        } else {
+            el('exportLog').textContent = `Aviso: ${res.error || 'No se encontró dsda-doom.exe (define DSDA_DOOM_EXE).'}`;
+            toast('No se encontró dsda-doom.exe');
+        }
+    });
+
+    el('btnGhostCapture')?.addEventListener('click', async () => {
+        const res = await apiJson('/api/ghost', 'POST', { action: 'capture_current' });
+        if (res.ok && res.state) { applyFullState(res.state); toast('👻 Ghost fijado'); }
+    });
+    el('btnGhostClear')?.addEventListener('click', async () => {
+        const res = await apiJson('/api/ghost', 'POST', { action: 'clear' });
+        if (res.ok && res.state) { applyFullState(res.state); toast('🧹 Ghost limpiado'); }
+    });
+    el('ghostFileInput')?.addEventListener('change', async e => {
+        const f = e.target.files?.[0];
+        if (!f) return;
+        const buf = new Uint8Array(await f.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+        const res = await apiJson('/api/ghost', 'POST', { action: 'load', name: f.name, lmpBase64: btoa(bin) });
+        if (res.ok && res.state) { applyFullState(res.state); toast(`👻 Ghost cargado: ${f.name}`); }
+        else toast(res.error || 'Error cargando Ghost .lmp');
     });
 
     el('btnMakeGif').addEventListener('click', async () => {
@@ -811,39 +1131,62 @@ function initUI() {
     });
 }
 
-// 35 Hz playback & live manual takeover loop
-setInterval(() => {
-    if (state.takeoverActive) {
-        let fwd = 0, side = 0, turn = 0, btns = 0;
-        if (state.heldKeys.has('KeyW') || state.heldKeys.has('ArrowUp')) fwd += 50;
-        if (state.heldKeys.has('KeyS') || state.heldKeys.has('ArrowDown')) fwd -= 50;
-        if (state.heldKeys.has('KeyD')) side += 40;
-        if (state.heldKeys.has('KeyA')) side -= 40;
-        if (state.heldKeys.has('ArrowLeft')) turn += 4 * 256;
-        if (state.heldKeys.has('ArrowRight')) turn -= 4 * 256;
-        if (state.heldKeys.has('KeyE')) btns |= 2;
-        if (state.heldKeys.has('Space')) btns |= 1;
-        state.takeoverTics.push({ forwardmove: fwd, sidemove: side, angleturn: turn, buttons: btns });
-        if (state.currentTic < state.totalTics) {
-            state.currentTic++;
-            updateHUDAndTable();
-        }
-        return;
-    }
+// 35 Hz playback (with variable speed) & live manual takeover loop
+let lastFrameTs = performance.now();
+let ticAccum = 0;
+function playbackLoop(now) {
+    const dt = Math.min(100, now - lastFrameTs);
+    lastFrameTs = now;
 
-    if (state.playing && state.totalTics > 1) {
-        const next = state.currentTic >= state.totalTics ? 1 : state.currentTic + 1;
-        setCursorTic(next, next % 7 === 0);
+    if (state.takeoverActive) {
+        ticAccum += dt;
+        const stepMs = 1000 / 35;
+        while (ticAccum >= stepMs) {
+            ticAccum -= stepMs;
+            let fwd = 0, side = 0, turn = 0, btns = 0;
+            if (state.heldKeys.has('KeyW') || state.heldKeys.has('ArrowUp')) fwd += 50;
+            if (state.heldKeys.has('KeyS') || state.heldKeys.has('ArrowDown')) fwd -= 50;
+            if (state.heldKeys.has('KeyD')) side += 40;
+            if (state.heldKeys.has('KeyA')) side -= 40;
+            if (state.heldKeys.has('ArrowLeft')) turn += 4 * 256;
+            if (state.heldKeys.has('ArrowRight')) turn -= 4 * 256;
+            if (state.heldKeys.has('KeyE')) btns |= 2;
+            if (state.heldKeys.has('Space')) btns |= 1;
+            state.takeoverTics.push({ forwardmove: fwd, sidemove: side, angleturn: turn, buttons: btns });
+            if (state.currentTic < state.totalTics) {
+                state.currentTic++;
+                updateHUDAndTable();
+            }
+        }
+    } else if (state.playing && state.totalTics > 1) {
+        ticAccum += dt * (state.playSpeed || 1);
+        const stepMs = 1000 / 35;
+        if (ticAccum >= stepMs) {
+            const steps = Math.floor(ticAccum / stepMs);
+            ticAccum -= steps * stepMs;
+            let next = state.currentTic + steps;
+            if (next > state.totalTics) next = 1;
+            setCursorTic(next, next % 10 === 0);
+        }
+    } else {
+        ticAccum = 0;
     }
-}, 1000 / 35);
+    requestAnimationFrame(playbackLoop);
+}
+requestAnimationFrame(playbackLoop);
 
 // Connect SSE `/api/events` so Applet Python <-> Web Studio 3D move in instant lockstep!
 function connectSSE() {
+    setConnStatus('');
     const es = new EventSource('/api/events');
+    es.onopen = () => setConnStatus('connected');
     es.onmessage = async ev => {
         try {
             const msg = JSON.parse(ev.data);
             if (!msg.summary) return;
+            if (msg.type === 'job_started' || msg.type === 'job_progress') setConnStatus('busy');
+            else setConnStatus('connected');
+
             if (msg.type === 'map_loaded' || msg.type === 'job_finished' || state.trace.length === 0 || msg.summary.map !== state.map || msg.summary.totalTics !== state.totalTics) {
                 await fetchFullState();
             } else {
@@ -856,6 +1199,7 @@ function connectSSE() {
         } catch {}
     };
     es.onerror = () => {
+        setConnStatus('error');
         es.close();
         setTimeout(connectSSE, 2000);
     };

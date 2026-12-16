@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DoomForge AI v4.0 — Estudio 3D & XDRE Workbench</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b101b'/%3E%3Cpath d='M6 10h20l-3 12H9z' fill='%2322d3ee'/%3E%3Crect x='10' y='14' width='12' height='4' fill='%23ef4444'/%3E%3C/svg%3E" />
   <style>
     :root {
       --bg: #0b101b;
@@ -60,7 +61,15 @@
       font-size: 12.5px;
       outline: none;
     }
-    select:focus, input:focus { border-color: var(--cyan); }
+    select:focus-visible, input:focus-visible, .btn:focus-visible {
+      outline: 2px solid var(--cyan);
+      outline-offset: 1px;
+    }
+    /* Custom dark scrollbars */
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-track { background: #0b101b; }
+    ::-webkit-scrollbar-thumb { background: #263556; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #3b5384; }
     .spacer { flex: 1; }
     .btn {
       display: inline-flex;
@@ -184,6 +193,21 @@
       display: none;
     }
     .takeover-banner.active { display: block; }
+    .hud-3d-overlay {
+      position: absolute;
+      bottom: 10px;
+      right: 10px;
+      background: rgba(9, 14, 26, 0.78);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-family: Consolas, monospace;
+      font-size: 11px;
+      color: var(--muted);
+      pointer-events: none;
+      backdrop-filter: blur(4px);
+    }
+    .hud-3d-overlay b { color: var(--cyan); }
 
     .transport {
       display: flex;
@@ -275,6 +299,20 @@
       font-weight: 700;
     }
     table.xdre tr { cursor: pointer; }
+    table.xdre tr.tic-sr50 { background: rgba(52, 211, 153, 0.10); }
+    table.xdre tr.tic-wallrun { background: rgba(168, 85, 247, 0.16); }
+    table.xdre tr.tic-turnloss td:nth-child(4) { color: var(--amber); font-weight: 700; }
+    .tag-pill { display: inline-block; padding: 1px 4px; border-radius: 4px; font-size: 9.5px; font-weight: 700; background: #19243d; border: 1px solid var(--border); color: var(--muted); }
+    .tag-pill.sr50 { color: var(--green); border-color: rgba(52,211,153,0.4); }
+    .tag-pill.wall { color: #d8b4fe; border-color: rgba(168,85,247,0.45); }
+    .tag-pill.ev { color: var(--amber); border-color: rgba(251,191,36,0.45); }
+    .prng-strip { display: flex; gap: 4px; flex-wrap: wrap; font-family: Consolas, monospace; font-size: 11px; }
+    .prng-cell { padding: 2px 6px; border-radius: 4px; background: #141d33; border: 1px solid var(--border); }
+    .prng-cell.high { border-color: var(--amber); color: var(--amber); }
+    .coach-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-size: 11px; }
+    .coach-item { background: #141d33; border: 1px solid var(--border); border-radius: 5px; padding: 4px 6px; }
+    .coach-item b { color: var(--cyan); display: block; font-size: 10px; text-transform: uppercase; }
+    button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
     .macro-grid {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
@@ -309,10 +347,22 @@
       font-size: 12px;
     }
     .status-dot {
-      width: 8px;
-      height: 8px;
+      width: 9px;
+      height: 9px;
       border-radius: 50%;
-      background: var(--green);
+      background: var(--amber);
+      transition: background 0.2s;
+      flex-shrink: 0;
+    }
+    .status-dot.connected { background: var(--green); }
+    .status-dot.error { background: var(--red); }
+    .status-dot.busy {
+      background: var(--cyan);
+      animation: pulse-dot 1s infinite ease-in-out;
+    }
+    @keyframes pulse-dot {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.35); opacity: 0.55; }
     }
     #statusLine {
       flex: 1;
@@ -394,6 +444,7 @@
         <div class="viewport-wrap">
           <canvas id="canvas3d" width="640" height="400"></canvas>
           <canvas id="minimapCanvas" width="175" height="125" title="Clic en la ruta para saltar al Tic más cercano"></canvas>
+          <div id="hud3dOverlay" class="hud-3d-overlay">X:0 Y:0 · 0°</div>
           <div id="takeoverBanner" class="takeover-banner">
             🎮 CONTROL MANUAL ACTIVO (WASD + Flechas + E=Usar + Espacio=Disparo) — Pulsa Detener para re-simular
           </div>
@@ -401,12 +452,26 @@
 
         <!-- CONTROLES DE TRANSPORTE -->
         <div class="transport">
-          <button id="btnStepM10" class="btn">-10</button>
-          <button id="btnStepM1" class="btn">-1</button>
-          <button id="btnPlay" class="btn btn-accent">▶ Play</button>
-          <button id="btnStepP1" class="btn">+1</button>
-          <button id="btnStepP10" class="btn">+10</button>
+          <button id="btnStepStart" class="btn" title="Ir al inicio (Home)">|&lt;</button>
+          <button id="btnStepM10" class="btn" title="-10 tics (Shift+←)">-10</button>
+          <button id="btnStepM1" class="btn" title="-1 tic (←)">-1</button>
+          <button id="btnPlay" class="btn btn-accent" title="Play / Pause (Espacio)">▶ Play</button>
+          <button id="btnStepP1" class="btn" title="+1 tic (→)">+1</button>
+          <button id="btnStepP10" class="btn" title="+10 tics (Shift+→)">+10</button>
+          <button id="btnStepEnd" class="btn" title="Ir al final / Exit (End)">&gt;|</button>
+          <select id="playSpeed" title="Velocidad de reproducción">
+            <option value="0.25">0.25x</option>
+            <option value="0.5">0.5x</option>
+            <option value="1" selected>1x (35Hz)</option>
+            <option value="2">2x</option>
+          </select>
           <input id="ticSlider" type="range" min="1" max="315" value="1" />
+          <button id="btnUndo" class="btn" title="Deshacer edición (Ctrl+Z)" disabled>↶ Undo <span id="undoCount"></span></button>
+          <button id="btnRedo" class="btn" title="Rehacer edición (Ctrl+Y)" disabled>↷ Redo <span id="redoCount"></span></button>
+          <label class="btn" style="display:inline-flex;align-items:center;gap:4px" title="Renderizar visor 3D con texturas reales del WAD (wad_textures.mjs)">
+            <input id="chkWadTextures" type="checkbox" /> 🧱 Texturas WAD
+          </label>
+          <button id="btnGhostQuick" class="btn" title="Fijar o limpiar traza Ghost Replay actual">👻 Ghost</button>
         </div>
       </section>
 
@@ -425,7 +490,7 @@
             <div class="card-title">Grilla XDRE Tic-a-Tic (9 filas centradas en Tic T)</div>
             <table class="xdre">
               <thead>
-                <tr><th>Tic</th><th>FWD</th><th>SIDE</th><th>TURN</th><th>BTN</th><th>SPD</th><th>PRND</th></tr>
+                <tr><th>Tic</th><th>FWD</th><th>SIDE</th><th>TURN</th><th>BTN</th><th>SPD</th><th>PRND</th><th>TAG</th></tr>
               </thead>
               <tbody id="xdreBody"></tbody>
             </table>
@@ -437,6 +502,12 @@
               <label><input id="editAtk" type="checkbox" /> ATK</label>
               <button id="btnSpliceTic" class="btn btn-primary">Splice (~15ms)</button>
             </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Inspector PRNG (P_Random LUT)</div>
+            <div id="prngSummary" style="font-size:11px;color:var(--muted)">idx=0 · Hitscan=5..15 HP</div>
+            <div id="prngRolls" class="prng-strip"></div>
           </div>
 
           <div class="card">
@@ -501,11 +572,13 @@
             <div class="card-title">Gemini Decision Coach (gemini-decision-1)</div>
             <div class="row">
               <span id="coachBadge" class="badge">Offline Determinista $0</span>
-              <button id="btnAskCoach" class="btn btn-accent">🧠 Consultar Ventana</button>
+              <button id="btnAskCoach" class="btn btn-accent">🧠 Consultar</button>
+              <button id="btnApplyCoach" class="btn btn-purple" disabled title="Aplicar técnica y radio recomendados al tic actual">✨ Aplicar</button>
             </div>
             <div id="coachOutput" class="tooltip-box" style="color:var(--text)">
-              Contrato oficial v1beta `ai.decisions.create` listo (0 output tokens).
+              Contrato oficial v1beta <code>ai.decisions.create</code> listo (5 decisiones, 0 output tokens).
             </div>
+            <div id="coachGrid" class="coach-grid"></div>
           </div>
         </div>
 
@@ -541,8 +614,29 @@
           <div class="card">
             <div class="card-title">Exportar &amp; Verificar Vanilla Doom v1.9</div>
             <div class="row">
+              <label for="complevelSelect">Complevel:</label>
+              <select id="complevelSelect" style="flex:1" title="Compatibilidad de motor Doom">
+                <option value="3">cl 3 — Ultimate Doom v1.9</option>
+                <option value="2">cl 2 — Doom II / Final Doom v1.9</option>
+                <option value="9">cl 9 — Boom 2.02 (DSDA externo)</option>
+              </select>
+            </div>
+            <div class="row">
               <button id="btnExportLmp" class="btn btn-primary" style="flex:1">💾 Descargar .LMP v1.9</button>
               <button id="btnVerifyRun" class="btn btn-accent" style="flex:1">✔ Verificar run1==run2</button>
+            </div>
+            <div class="row">
+              <button id="btnPlayDsda" class="btn" style="flex:1" title="Requiere dsda-doom.exe o env DSDA_DOOM_EXE">▶ Probar en dsda-doom.exe</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">Ghost Replay (Comparación en Vivo)</div>
+            <div id="ghostStatus" style="font-size:11px;color:var(--muted)">Sin ghost activo.</div>
+            <div class="row">
+              <button id="btnGhostCapture" class="btn btn-accent">📌 Fijar Actual</button>
+              <label class="btn" style="cursor:pointer">📂 Cargar .lmp<input id="ghostFileInput" type="file" accept=".lmp" hidden /></label>
+              <button id="btnGhostClear" class="btn">🧹 Limpiar</button>
             </div>
           </div>
 
@@ -561,10 +655,12 @@
 
     <!-- BARRA INFERIOR LIMPIA (1 LÍNEA + UN ÚNICO BOTÓN MODO PRO) -->
     <footer class="bottombar">
-      <span class="status-dot"></span>
+      <span id="statusDot" class="status-dot"></span>
       <span id="statusLine">Conectando con DoomForge SSOT Server...</span>
-      <button id="btnTogglePro" class="btn">⚙ Modo Pro (XDRE · Macros · IA · WADs)</button>
+      <a class="btn" href="https://buymeacoffee.com/punkito" target="_blank" rel="noopener" title="Apoya el proyecto">☕ Buy Me a Coffee</a>
+      <button id="btnTogglePro" class="btn" title="Abrir/cerrar panel Pro (P)">⚙ Modo Pro (XDRE · Macros · IA · WADs)</button>
     </footer>
+    <div id="toast" role="status" aria-live="polite" style="position:fixed;right:16px;bottom:46px;background:#19243d;border:1px solid #22d3ee;color:#e6eefc;padding:8px 14px;border-radius:8px;opacity:0;transition:opacity .25s;pointer-events:none;z-index:50"></div>
   </div>
 
   <script type="module" src="./app.mjs"></script>

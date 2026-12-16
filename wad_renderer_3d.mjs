@@ -1,5 +1,29 @@
 import fs from 'fs';
 import { SPECIAL_EXITS, SPECIAL_DOORS } from './wad_navigator.mjs';
+import { loadWadTextures } from './wad_textures.mjs';
+
+// Real WAD textures (TEXTURE1/2 + PNAMES, flats, COLORMAP). Set DOOMFORGE_NO_TEXTURES=1 to force flat colors.
+function texPixel(rgb, idx, T, wt, u, v, row) {
+    const x = (((Math.floor(u)) % wt.w) + wt.w) % wt.w;
+    const y = (((Math.floor(v)) % wt.h) + wt.h) % wt.h;
+    const pi = wt.cols[x][y];
+    if (pi === 255) return false;
+    const ci = T.colormap ? T.colormap[row * 256 + pi] : pi;
+    rgb[idx] = T.palette[ci * 3];
+    rgb[idx + 1] = T.palette[ci * 3 + 1];
+    rgb[idx + 2] = T.palette[ci * 3 + 2];
+    return true;
+}
+function flatPixel(rgb, idx, T, fl, wx, wy, row) {
+    const pi = fl[((Math.floor(wy) & 63) << 6) | (Math.floor(wx) & 63)];
+    const ci = T.colormap ? T.colormap[row * 256 + pi] : pi;
+    rgb[idx] = T.palette[ci * 3];
+    rgb[idx + 1] = T.palette[ci * 3 + 1];
+    rgb[idx + 2] = T.palette[ci * 3 + 2];
+}
+function lightRow(light, dist, contrast = 0) {
+    return Math.max(0, Math.min(31, 31 - (light >> 3) + Math.floor(dist / 160) + contrast));
+}
 
 /**
  * ==============================================================================
@@ -243,13 +267,22 @@ export function loadWad3DScene(wadPath, mapName = 'E1M1') {
             radius = 9;
             height = 20;
         }
+        const THING_SPRITES = {
+            3004: 'POSSA1', 9: 'SPOSA1', 3001: 'TROOA1', 3002: 'SARGA1', 58: 'SARGA1',
+            3005: 'HEADA1', 3003: 'BOSSA1', 69: 'BOS2A1', 65: 'CPOSA1', 66: 'SKELA1',
+            2035: 'BAR1A0', 2018: 'ARM1A0', 2019: 'ARM2A0', 2014: 'BON1A0', 2015: 'BON2A0',
+            2011: 'STIMA0', 2012: 'MEDIA0', 2013: 'SOULA0', 2001: 'SHOTA0', 2002: 'MGUNA0',
+            2003: 'LAUNA0', 2004: 'PLASA0', 2007: 'CLIPA0', 2008: 'SHELA0',
+            5: 'BKEYA0', 40: 'BSKUA0', 6: 'YKEYA0', 39: 'YSKUA0', 13: 'RKEYA0', 38: 'RSKUA0'
+        };
         if (kind) {
-            things.push({ x, y, type, kind, rgb, radius, height });
+            things.push({ x, y, type, kind, rgb, radius, height, spriteName: THING_SPRITES[type] || null });
         }
     }
 
     const scene = {
         map: normMap,
+        tex: process.env.DOOMFORGE_NO_TEXTURES ? null : loadWadTextures(wadPath),
         palette,
         sectors,
         walls,
@@ -387,7 +420,8 @@ export function renderWad3DFrame(scene, camera = {}, options = {}) {
     const focal = (width * 0.5) / halfFovTan;
     const halfH = height * 0.5;
 
-    // 1. Pre-transform walls into camera space once per frame
+    // 1. Pre-transform walls into camera space once per frame (with near-plane clipping z >= 1.0)
+    const zNear = 1.0;
     const camWalls = [];
     for (let i = 0; i < scene.walls.length; i++) {
         const w = scene.walls[i];
@@ -396,16 +430,40 @@ export function renderWad3DFrame(scene, camera = {}, options = {}) {
         const dx2 = w.x2 - px;
         const dy2 = w.y2 - py;
 
-        // Forward depth z and lateral x in camera space
-        const z1 = dx1 * dirX + dy1 * dirY;
-        const z2 = dx2 * dirX + dy2 * dirY;
-        if (z1 <= 1.0 && z2 <= 1.0) continue;
+        let z1 = dx1 * dirX + dy1 * dirY;
+        let z2 = dx2 * dirX + dy2 * dirY;
+        if (z1 <= zNear && z2 <= zNear) continue;
 
-        const x1 = dx1 * dirY - dy1 * dirX;
-        const x2 = dx2 * dirY - dy2 * dirX;
-        camWalls.push({ w, x1, z1, x2, z2 });
+        let x1 = dx1 * dirY - dy1 * dirX;
+        let x2 = dx2 * dirY - dy2 * dirX;
+        let u1 = 0.0;
+        let u2 = w.len;
+
+        // Clip segment against near plane z = zNear to prevent extreme perspective distortion
+        if (z1 < zNear) {
+            const frac = (zNear - z1) / (z2 - z1);
+            x1 = x1 + frac * (x2 - x1);
+            u1 = u1 + frac * (u2 - u1);
+            z1 = zNear;
+        } else if (z2 < zNear) {
+            const frac = (zNear - z2) / (z1 - z2);
+            x2 = x2 + frac * (x1 - x2);
+            u2 = u2 + frac * (u1 - u2);
+            z2 = zNear;
+        }
+
+        // Exact Doom world-space front/back side check: right side of (v1->v2) is side1
+        const wdx = w.x2 - w.x1;
+        const wdy = w.y2 - w.y1;
+        const crossWorld = wdx * (py - w.y1) - wdy * (px - w.x1);
+        const frontIsS1 = (crossWorld <= 0 || !w.side2);
+        const frontSide = frontIsS1 ? w.side1 : w.side2;
+        const backSide = frontIsS1 ? w.side2 : w.side1;
+
+        camWalls.push({ w, x1, z1, x2, z2, u1, u2, frontSide, backSide });
     }
 
+    const T = scene.tex || null;
     const zBuffer = new Float32Array(width);
     zBuffer.fill(1e9);
 
@@ -427,21 +485,16 @@ export function renderWad3DFrame(scene, camera = {}, options = {}) {
             if (t < 0.0 || t > 1.0) continue;
 
             const dist = cw.z1 + t * vz;
-            if (dist <= 2.0) continue;
-
-            // Determine front vs back side relative to ray origin
-            const cross = cw.x1 * cw.z2 - cw.z1 * cw.x2;
-            const frontSide = (cross >= 0 || !cw.w.side2) ? cw.w.side1 : cw.w.side2;
-            const backSide = (cross >= 0) ? cw.w.side2 : cw.w.side1;
+            if (dist <= zNear) continue;
 
             hits.push({
                 dist,
-                u: t * cw.w.len,
+                u: cw.u1 + t * (cw.u2 - cw.u1),
                 wall: cw.w,
-                frontSec: frontSide.sector,
-                backSec: backSide ? backSide.sector : null,
-                frontSide,
-                backSide
+                frontSec: cw.frontSide.sector,
+                backSec: cw.backSide ? cw.backSide.sector : null,
+                frontSide: cw.frontSide,
+                backSide: cw.backSide
             });
         }
 
@@ -469,6 +522,9 @@ export function renderWad3DFrame(scene, camera = {}, options = {}) {
                         rgb[idx] = Math.round(62 * grad + 28);
                         rgb[idx + 1] = Math.round(98 * grad + 38);
                         rgb[idx + 2] = Math.round(156 * grad + 52);
+                    } else if (T && T.getFlat(fSec.ceilTex)) {
+                        const rowDist = Math.abs((fSec.ceil - eyeZ) * focal / Math.max(1, halfH - y));
+                        flatPixel(rgb, idx, T, T.getFlat(fSec.ceilTex), px + (dirX + planeX * camX) * rowDist, py + (dirY + planeY * camX) * rowDist, lightRow(fSec.light, rowDist));
                     } else {
                         const rowDist = Math.abs((fSec.ceil - eyeZ) * focal / Math.max(1, halfH - y));
                         const shade = Math.min(1.0, (fSec.light / 255) * (1.0 / (1.0 + rowDist * 0.0014)));
@@ -486,6 +542,10 @@ export function renderWad3DFrame(scene, camera = {}, options = {}) {
                 for (let y = fStart; y <= openBot; y++) {
                     const idx = (y * width + col) * 3;
                     const rowDist = Math.abs((eyeZ - fSec.floor) * focal / Math.max(1, y - halfH));
+                    if (T && T.getFlat(fSec.floorTex)) {
+                        flatPixel(rgb, idx, T, T.getFlat(fSec.floorTex), px + (dirX + planeX * camX) * rowDist, py + (dirY + planeY * camX) * rowDist, lightRow(fSec.light, rowDist));
+                        continue;
+                    }
                     const checker = ((Math.floor((px + (dirX + planeX * camX) * rowDist) / 64) ^
                                       Math.floor((py + (dirY + planeY * camX) * rowDist) / 64)) & 1) ? 0.92 : 1.04;
                     const shade = Math.min(1.05, (fSec.light / 255) * checker * (1.0 / (1.0 + rowDist * 0.0014)));
@@ -512,8 +572,12 @@ export function renderWad3DFrame(scene, camera = {}, options = {}) {
                     : (hit.wall.isDoor ? [168, 134, 88] : hit.frontSide.midRgb);
                 const y0 = Math.max(openTop, ceilY);
                 const y1 = Math.min(openBot, floorY);
+                const midTex = T && !hit.wall.isExit ? T.getWall(hit.frontSide.mid) : null;
+                const midTopZ = (hit.wall.flags & 0x10) && midTex ? fSec.floor + midTex.h : fSec.ceil;
+                const midRow = lightRow(fSec.light, hit.dist, wx > wy ? -1 : 1);
                 for (let y = y0; y <= y1; y++) {
                     const worldZ = eyeZ + ((halfH - y) / invDist);
+                    if (midTex && texPixel(rgb, (y * width + col) * 3, T, midTex, hit.u + hit.frontSide.xOff, midTopZ - worldZ + hit.frontSide.yOff, midRow)) continue;
                     const mortar = (Math.floor(worldZ) % 16 === 0) ? 0.78 : uGrid;
                     const s = baseShade * mortar;
                     const idx = (y * width + col) * 3;
@@ -531,8 +595,12 @@ export function renderWad3DFrame(scene, camera = {}, options = {}) {
                     const y0 = Math.max(openTop, ceilY);
                     const y1 = Math.min(openBot, bCeilY);
                     const upCol = hit.wall.isDoor ? [168, 134, 88] : hit.frontSide.upperRgb;
+                    const upTex = T && !hit.wall.isDoor ? T.getWall(hit.frontSide.upper) : null;
+                    const upTopZ = (hit.wall.flags & 0x8) ? bSec.ceil + (upTex ? upTex.h : 0) : fSec.ceil;
+                    const upRow = lightRow(fSec.light, hit.dist, wx > wy ? -1 : 1);
                     for (let y = y0; y <= y1; y++) {
                         const worldZ = eyeZ + ((halfH - y) / invDist);
+                        if (upTex && texPixel(rgb, (y * width + col) * 3, T, upTex, hit.u + hit.frontSide.xOff, upTopZ - worldZ + hit.frontSide.yOff, upRow)) continue;
                         const s = baseShade * ((Math.floor(worldZ) % 16 === 0) ? 0.78 : uGrid);
                         const idx = (y * width + col) * 3;
                         rgb[idx] = Math.min(255, Math.round(upCol[0] * s));
@@ -547,8 +615,12 @@ export function renderWad3DFrame(scene, camera = {}, options = {}) {
                     const y0 = Math.max(openTop, bFloorY);
                     const y1 = Math.min(openBot, floorY);
                     const lowCol = hit.wall.isExit ? [235, 58, 46] : hit.frontSide.lowerRgb;
+                    const lowTex = T && !hit.wall.isExit ? T.getWall(hit.frontSide.lower) : null;
+                    const lowTopZ = (hit.wall.flags & 0x10) ? fSec.ceil : bSec.floor;
+                    const lowRow = lightRow(fSec.light, hit.dist, wx > wy ? -1 : 1);
                     for (let y = y0; y <= y1; y++) {
                         const worldZ = eyeZ + ((halfH - y) / invDist);
+                        if (lowTex && texPixel(rgb, (y * width + col) * 3, T, lowTex, hit.u + hit.frontSide.xOff, lowTopZ - worldZ + hit.frontSide.yOff, lowRow)) continue;
                         const s = baseShade * ((Math.floor(worldZ) % 16 === 0) ? 0.78 : uGrid);
                         const idx = (y * width + col) * 3;
                         rgb[idx] = Math.min(255, Math.round(lowCol[0] * s));
@@ -557,6 +629,10 @@ export function renderWad3DFrame(scene, camera = {}, options = {}) {
                     }
                     if (bFloorY <= openBot) openBot = bFloorY - 1;
                 }
+
+                // 2-sided portal: clamp vertical aperture to current portal frame so distant sectors never bleed through
+                if (ceilY > openTop) openTop = Math.min(openBot + 1, ceilY);
+                if (floorY < openBot) openBot = Math.max(openTop - 1, floorY);
 
                 // Closed door sector (`bSec.ceil <= bSec.floor`) seals the portal
                 if (bSec.ceil <= bSec.floor) {
@@ -597,6 +673,38 @@ export function renderWad3DFrame(scene, camera = {}, options = {}) {
         const invDist = focal / vt.tz;
         const thFloor = baseFloor;
         const yBot = Math.round(halfH - (thFloor - eyeZ) * invDist);
+        const sprite = (T && vt.th.spriteName && typeof T.findSprite === 'function')
+            ? T.findSprite(vt.th.spriteName)
+            : null;
+
+        if (sprite && sprite.w > 0 && sprite.h > 0 && T.palette) {
+            const sprH = Math.max(2, Math.round(sprite.h * invDist));
+            const sprW = Math.max(2, Math.round(sprite.w * invDist));
+            const yTopSpr = yBot - sprH;
+            const xStart = screenX - Math.floor(sprW / 2);
+            const cmapIdx = T.colormap ? Math.min(31, Math.max(0, Math.floor(vt.tz / 44))) : 0;
+            const cmapOff = cmapIdx * 256;
+
+            for (let x = Math.max(0, xStart); x < Math.min(width, xStart + sprW); x++) {
+                if (vt.tz >= zBuffer[x]) continue;
+                const sx = Math.min(sprite.w - 1, Math.floor(((x - xStart) / sprW) * sprite.w));
+                const colData = sprite.cols[sx];
+                if (!colData) continue;
+                for (let y = Math.max(0, yTopSpr); y < Math.min(height, yBot); y++) {
+                    const sy = Math.min(sprite.h - 1, Math.floor(((y - yTopSpr) / sprH) * sprite.h));
+                    const palIdx = colData[sy];
+                    if (palIdx === 255) continue;
+                    const mapped = T.colormap ? T.colormap[cmapOff + palIdx] : palIdx;
+                    const p = mapped * 3;
+                    const idx = (y * width + x) * 3;
+                    rgb[idx] = T.palette[p];
+                    rgb[idx + 1] = T.palette[p + 1];
+                    rgb[idx + 2] = T.palette[p + 2];
+                }
+            }
+            continue;
+        }
+
         const yTop = Math.round(halfH - (thFloor + vt.th.height - eyeZ) * invDist);
         const halfW = Math.max(1, Math.round(vt.th.radius * invDist));
         const shade = Math.min(1.0, 1.0 / (1.0 + vt.tz * 0.0012));
@@ -617,15 +725,42 @@ export function renderWad3DFrame(scene, camera = {}, options = {}) {
         }
     }
 
-    // 4. Classic Doom marine weapon bob & crosshair cue at bottom center
+    // 4. Classic Doom marine weapon PSprite (real WAD sprite with fallback)
     const speed = Number(camera.speed || 0);
     const tic = Number(camera.tic || 0);
     const bobX = Math.round(Math.sin(tic * 0.35) * Math.min(6, speed * 0.25));
     const bobY = Math.round(Math.abs(Math.cos(tic * 0.35)) * Math.min(4, speed * 0.18));
-    fillRectAlpha(rgb, width, height, Math.round(width / 2 - 11 + bobX), height - 28 + bobY, 22, 28, [72, 76, 84], 0.92);
-    fillRectAlpha(rgb, width, height, Math.round(width / 2 - 5 + bobX), height - 34 + bobY, 10, 10, [118, 124, 136], 0.95);
-    if (camera.attacking) {
-        fillRectAlpha(rgb, width, height, Math.round(width / 2 - 8 + bobX), height - 44 + bobY, 16, 12, [255, 210, 72], 0.9);
+    const pspriteName = camera.weaponSprite || (camera.attacking ? 'PISFA0' : 'PISGA0');
+    const psprite = (T && typeof T.findSprite === 'function')
+        ? (T.findSprite(pspriteName) || T.findSprite('PISGA0'))
+        : null;
+    if (psprite && psprite.w > 0 && psprite.h > 0 && T.palette) {
+        const scale = width / 320.0;
+        const drawW = Math.round(psprite.w * scale);
+        const drawH = Math.round(psprite.h * scale);
+        const dstX0 = Math.round(width / 2 - drawW / 2 + bobX);
+        const dstY0 = Math.round(height - drawH + bobY + Math.round(4 * scale));
+        for (let x = Math.max(0, dstX0); x < Math.min(width, dstX0 + drawW); x++) {
+            const sx = Math.min(psprite.w - 1, Math.floor(((x - dstX0) / drawW) * psprite.w));
+            const colData = psprite.cols[sx];
+            if (!colData) continue;
+            for (let y = Math.max(0, dstY0); y < Math.min(height, dstY0 + drawH); y++) {
+                const sy = Math.min(psprite.h - 1, Math.floor(((y - dstY0) / drawH) * psprite.h));
+                const palIdx = colData[sy];
+                if (palIdx === 255) continue;
+                const p = palIdx * 3;
+                const idx = (y * width + x) * 3;
+                rgb[idx] = T.palette[p];
+                rgb[idx + 1] = T.palette[p + 1];
+                rgb[idx + 2] = T.palette[p + 2];
+            }
+        }
+    } else {
+        fillRectAlpha(rgb, width, height, Math.round(width / 2 - 11 + bobX), height - 28 + bobY, 22, 28, [72, 76, 84], 0.92);
+        fillRectAlpha(rgb, width, height, Math.round(width / 2 - 5 + bobX), height - 34 + bobY, 10, 10, [118, 124, 136], 0.95);
+        if (camera.attacking) {
+            fillRectAlpha(rgb, width, height, Math.round(width / 2 - 8 + bobX), height - 44 + bobY, 16, 12, [255, 210, 72], 0.9);
+        }
     }
 
     // 5. Optional Trajectory Trail Minimap + Minimal 5-Metric HUD

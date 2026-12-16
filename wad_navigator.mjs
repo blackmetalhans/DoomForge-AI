@@ -545,4 +545,132 @@ export function getMapWaypoints(wadSource, mapName = 'MAP01') {
     return extractWaypoints(wadSource, mapName);
 }
 
+/**
+ * Full-WAD Waypoint Extraction Engine:
+ * Scans every valid episode/map lump (`E1M1..E4M9`, `MAP01..MAP32`, etc.) inside a WAD
+ * and extracts portal-graph waypoints for every map in one pass.
+ */
+export function extractAllWadWaypoints(wadSource) {
+    const nav = new WADNavigator(wadSource);
+    const mapNames = [];
+    for (let i = 0; i < nav.directory.length - 1; i++) {
+        const name = nav.directory[i].name;
+        const nextName = nav.directory[i + 1].name;
+        if ((/^E\dM\d$/i.test(name) || /^MAP\d\d$/i.test(name)) && nextName === 'THINGS') {
+            if (!mapNames.includes(name)) mapNames.push(name);
+        }
+    }
+    const maps = {};
+    let totalWaypoints = 0;
+    for (const m of mapNames) {
+        try {
+            const wps = nav.extractMapWaypoints(m);
+            maps[m] = wps;
+            totalWaypoints += wps.length;
+        } catch {
+            maps[m] = [];
+        }
+    }
+    return {
+        totalMaps: mapNames.length,
+        totalWaypoints,
+        mapList: mapNames,
+        maps
+    };
+}
+
+/**
+ * Extracts speed-critical waypoints by fusing:
+ * (a) Fastest human demo trace filtered to turn vertices, door/switch BT_USE events,
+ *     and cardinal N/E wallrun-capable straightaways (dropping redundant tics), with
+ * (b) Real WAD exit/door/key linedef anchors from `extractMapWaypoints`.
+ */
+export function extractSpeedCriticalWaypoints(wadSource, mapName = 'MAP01', demoTrace = [], demoTics = []) {
+    const wadWps = extractWaypoints(wadSource, mapName);
+    if (!Array.isArray(demoTrace) || demoTrace.length < 6) {
+        return wadWps;
+    }
+
+    const keyWps = [];
+    const pushUnique = (wp, minDist = 72) => {
+        const last = keyWps[keyWps.length - 1];
+        if (!last || Math.hypot(wp.x - last.x, wp.y - last.y) >= minDist || wp.useAction) {
+            keyWps.push({
+                x: Math.round(wp.x),
+                y: Math.round(wp.y),
+                desc: wp.desc,
+                useAction: Boolean(wp.useAction),
+                kind: wp.kind || 'route'
+            });
+        }
+    };
+
+    // Spawn anchor
+    pushUnique({ x: demoTrace[0].x, y: demoTrace[0].y, desc: 'Spawn demo humana', useAction: false, kind: 'spawn' }, 0);
+
+    for (let i = 2; i < demoTrace.length - 2; i++) {
+        const prev = demoTrace[i - 1];
+        const curr = demoTrace[i];
+        const next = demoTrace[i + 1];
+        const cmd = demoTics[i] || {};
+        const prevCmd = demoTics[i - 1] || {};
+
+        // 1. Rising-edge BT_USE (door / switch / exit)
+        const useRising = ((cmd.buttons || 0) & 2) !== 0 && ((prevCmd.buttons || 0) & 2) === 0;
+        if (useRising) {
+            pushUnique({ x: curr.x, y: curr.y, desc: `Puerta/Switch BT_USE tic ${i}`, useAction: true, kind: 'door_use' }, 48);
+            continue;
+        }
+
+        // 2. Significant turn vertex (heading change >= 24 deg)
+        const dx1 = curr.x - prev.x;
+        const dy1 = curr.y - prev.y;
+        const dx2 = next.x - curr.x;
+        const dy2 = next.y - curr.y;
+        const len1 = Math.hypot(dx1, dy1);
+        const len2 = Math.hypot(dx2, dy2);
+        if (len1 > 3 && len2 > 3) {
+            const dot = (dx1 * dx2 + dy1 * dy2) / (len1 * len2);
+            if (dot < 0.91) {
+                pushUnique({ x: curr.x, y: curr.y, desc: `Vértice giro tic ${i}`, useAction: false, kind: 'turn' }, 96);
+                continue;
+            }
+            // 3. Cardinal N/E wallrun straightaway candidate (high speed aligned to +Y north or +X east)
+            const isNorth = dy2 > 8 && Math.abs(dx2) < 2.2;
+            const isEast = dx2 > 8 && Math.abs(dy2) < 2.2;
+            if ((isNorth || isEast) && (curr.speed || 0) >= 13.0) {
+                pushUnique({
+                    x: curr.x,
+                    y: curr.y,
+                    desc: isNorth ? `Wallrun Norte tic ${i}` : `Wallrun Este tic ${i}`,
+                    useAction: false,
+                    kind: isNorth ? 'wallrun_north' : 'wallrun_east'
+                }, 160);
+            }
+        }
+    }
+
+    // Fuse real WAD critical anchors (doors, keys, exit switch) if not already covered within 96u
+    for (const w of wadWps) {
+        const isCriticalWad = Boolean(w.useAction) || /exit|puerta|door|llave|key/i.test(w.desc || '');
+        if (!isCriticalWad) continue;
+        const alreadyNear = keyWps.some(k => Math.hypot(k.x - w.x, k.y - w.y) < 96);
+        if (!alreadyNear) {
+            keyWps.push({
+                x: Math.round(w.x),
+                y: Math.round(w.y),
+                desc: w.desc,
+                useAction: Boolean(w.useAction),
+                kind: 'wad_critical'
+            });
+        }
+    }
+
+    // Ensure final demo exit point is anchored at the end
+    const endTr = demoTrace[demoTrace.length - 1];
+    pushUnique({ x: endTr.x, y: endTr.y, desc: 'Exit Switch / Meta Demo', useAction: true, kind: 'exit' }, 32);
+
+    return keyWps;
+}
+
 export default WADNavigator;

@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { spawn, execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
-import { extractWaypoints, extractMapGeometry } from './wad_navigator.mjs';
+import { extractWaypoints, extractMapGeometry, extractAllWadWaypoints } from './wad_navigator.mjs';
 import { TASHost, SPEEDRUN_CATEGORIES } from './tas_host.mjs';
 import { exportLMP, parseLMP } from './tas_doom2_runner.mjs';
 import {
@@ -22,7 +22,14 @@ import {
     renderWad3DFrame,
     encodeRgbToBmp
 } from './wad_renderer_3d.mjs';
-import { GeminiDecisionCoach, getCoachStatus } from './gemini_decision_coach.mjs';
+import {
+    GeminiDecisionCoach,
+    getCoachStatus,
+    loadGeminiEnvSilently,
+    setKeySelectionMode,
+    getKeyPoolPublicInfo
+} from './gemini_decision_coach.mjs';
+loadGeminiEnvSilently();
 import { generateDemoGif } from './generate_studio_gif.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -52,6 +59,23 @@ const decisionCoach = new GeminiDecisionCoach();
 let activeRunTask = null;
 let stateRevision = 1;
 
+// Undo/Redo history for tic edits (splice / macros / brute-force / manual takeover)
+const UNDO_LIMIT = 100;
+const undoStack = [];
+const redoStack = [];
+function snapshotTics() {
+    return structuredClone(ssot.tics);
+}
+function pushUndoSnapshot() {
+    if (!Array.isArray(ssot.tics) || ssot.tics.length === 0) return;
+    undoStack.push({ tics: snapshotTics(), map: ssot.map, category: ssot.category, currentTic: ssot.currentTic });
+    if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+    redoStack.length = 0;
+}
+function historyDepth() {
+    return { undo: undoStack.length, redo: redoStack.length };
+}
+
 const ssot = {
     revision: 1,
     wad: 'doom1',
@@ -65,6 +89,7 @@ const ssot = {
     playing: false,
     totalTics: 0,
     baseExitTic: null,
+    seedBaselineTics: null,
     savedTics: 0,
     exited: false,
     exitTic: null,
@@ -81,6 +106,8 @@ const ssot = {
     diagnostics: null,
     coachStatus: getCoachStatus(),
     lastCoachDecision: null,
+    complevel: 3,
+    ghost: null,
     tics: [],
     trace: [],
     waypoints: [],
@@ -177,6 +204,7 @@ function buildStateSummary(includeArrays = true) {
     };
 
     const base = {
+        history: historyDepth(),
         revision: ssot.revision,
         wad: ssot.wad,
         wadName: ssot.wadPath ? path.basename(ssot.wadPath) : `${ssot.wad}.wad`,
@@ -201,13 +229,15 @@ function buildStateSummary(includeArrays = true) {
         lastMessage: ssot.lastMessage,
         lmpFile: ssot.lmpFile,
         cursorPoint: curPt,
-        cursorPrng: inspectPrngState(curPt.prndIndex || 0, 4),
+        cursorPrng: inspectPrngState(curPt.prndIndex || 0, 6),
         stats: ssot.stats,
         compliance: ssot.compliance,
         prng: ssot.prng,
         diagnostics: ssot.diagnostics,
         coachStatus: getCoachStatus(),
-        lastCoachDecision: ssot.lastCoachDecision
+        lastCoachDecision: ssot.lastCoachDecision,
+        complevel: ssot.complevel || (String(ssot.map).startsWith('E') ? 3 : 2),
+        ghostMeta: ssot.ghost ? { name: ssot.ghost.name, totalTics: ssot.ghost.totalTics, exitTic: ssot.ghost.exitTic } : null
     };
 
     if (includeArrays) {
@@ -217,19 +247,31 @@ function buildStateSummary(includeArrays = true) {
         base.linedefs = ssot.linedefs;
         base.doors = ssot.doors;
         base.scene3d = ssot.scene3d;
+        base.ghostTrace = ssot.ghost ? ssot.ghost.trace : null;
     }
     return base;
+}
+
+let diskPersistTimer = null;
+function writeLiveSnapshotToDisk() {
+    try {
+        const snapshot = buildStateSummary(false);
+        snapshot.trajectory = ssot.trace.map(p => [Math.round(p.x), Math.round(p.y)]);
+        fs.writeFile(path.join(OUT_DIR, 'live_state.json'), JSON.stringify(snapshot, null, 2), () => {});
+    } catch {}
 }
 
 function persistAndBroadcast(eventType = 'state', extra = {}) {
     ssot.revision = ++stateRevision;
     ssot.coachStatus = getCoachStatus();
 
-    try {
-        const snapshot = buildStateSummary(false);
-        snapshot.trajectory = ssot.trace.map(p => [Math.round(p.x), Math.round(p.y)]);
-        fs.writeFileSync(path.join(OUT_DIR, 'live_state.json'), JSON.stringify(snapshot, null, 2));
-    } catch {}
+    const highFreq = eventType === 'cursor' || eventType === 'job_progress';
+    clearTimeout(diskPersistTimer);
+    if (highFreq) {
+        diskPersistTimer = setTimeout(writeLiveSnapshotToDisk, 800);
+    } else {
+        writeLiveSnapshotToDisk();
+    }
 
     const payload = JSON.stringify({
         type: eventType,
@@ -256,6 +298,7 @@ async function loadMapAndSimulationIntoSSOT({
     tics = null,
     header = null,
     baseExitTic = null,
+    seedBaselineTics = null,
     message = ''
 } = {}) {
     const normMap = (map || 'E1M1').trim().toUpperCase();
@@ -306,12 +349,15 @@ async function loadMapAndSimulationIntoSSOT({
     }
 
     const run1 = host.replayTicSequence(activeTics, { recordTrace: true, headerOverrides: activeHeader });
-    const run2 = host.replayTicSequence(activeTics, { recordTrace: false, headerOverrides: activeHeader });
+    const run2 = host.replayTicSequence(activeTics, { recordTrace: true, headerOverrides: activeHeader });
+    const r1Last = run1.trace && run1.trace.length ? run1.trace[run1.trace.length - 1] : null;
+    const r2Last = run2.trace && run2.trace.length ? run2.trace[run2.trace.length - 1] : null;
     const deterministicOk = (
         run1.exited === run2.exited &&
         run1.exitTic === run2.exitTic &&
-        Math.round(run1.finalX) === Math.round(run2.finalX) &&
-        Math.round(run1.finalY) === Math.round(run2.finalY)
+        (r1Last && r2Last
+            ? (Math.round(r1Last.x) === Math.round(r2Last.x) && Math.round(r1Last.y) === Math.round(r2Last.y))
+            : (run1.fixedX === run2.fixedX && run1.fixedY === run2.fixedY))
     );
 
     const trace = run1.trace || [];
@@ -323,8 +369,11 @@ async function loadMapAndSimulationIntoSSOT({
     }
 
     const finalExit = run1.exited ? run1.exitTic : trace.length;
-    const saved = (humanBaseTics && run1.exited && humanBaseTics >= finalExit)
-        ? (humanBaseTics - finalExit)
+    const effectiveBaseline = (seedBaselineTics && seedBaselineTics > 0)
+        ? seedBaselineTics
+        : (baseExitTic && baseExitTic > 0 ? baseExitTic : finalExit);
+    const saved = (effectiveBaseline && run1.exited && effectiveBaseline > finalExit)
+        ? (effectiveBaseline - finalExit)
         : 0;
 
     ssot.wad = wad || (normMap.startsWith('MAP') ? 'doom2' : 'doom1');
@@ -340,7 +389,8 @@ async function loadMapAndSimulationIntoSSOT({
     ssot.exited = Boolean(run1.exited);
     ssot.exitTic = run1.exitTic || null;
     ssot.deadTic = run1.deadTic || null;
-    ssot.baseExitTic = humanBaseTics || (run1.exited ? run1.exitTic : null);
+    ssot.baseExitTic = effectiveBaseline;
+    ssot.seedBaselineTics = effectiveBaseline;
     ssot.savedTics = saved;
     ssot.desync = !deterministicOk;
     ssot.verifiedDeterministic = deterministicOk;
@@ -559,6 +609,17 @@ const server = http.createServer(async (req, res) => {
                 hud: parsedUrl.searchParams.get('hud') !== '0'
             });
 
+            if (format === 'ppm') {
+                const header = Buffer.from(`P6\n${width} ${height}\n255\n`, 'ascii');
+                const ppmBuf = Buffer.concat([header, Buffer.from(rendered.rgb.buffer, rendered.rgb.byteOffset, rendered.rgb.byteLength)]);
+                res.writeHead(200, {
+                    'Content-Type': 'image/x-portable-pixmap',
+                    'Cache-Control': 'no-store',
+                    'Content-Length': ppmBuf.length
+                });
+                res.end(ppmBuf);
+                return;
+            }
             const bmpBuf = encodeRgbToBmp(rendered.rgb, width, height);
             if (format === 'json') {
                 sendJson(res, 200, {
@@ -602,6 +663,7 @@ const server = http.createServer(async (req, res) => {
                 tasMode,
                 headerOverrides: body.header || ssot.header || null
             });
+            pushUndoSnapshot();
             const elapsedMs = +(performance.now() - t0).toFixed(1);
 
             const outLmp = path.join(OUT_DIR, `doomforge_edited_${mapName.toLowerCase()}_${category}.lmp`);
@@ -643,6 +705,111 @@ const server = http.createServer(async (req, res) => {
     }
 
     // =========================================================================
+    // 4b. UNDO / REDO (`POST /api/undo`, `POST /api/redo`, `GET /api/history`)
+    // =========================================================================
+    if (pathname === '/api/history' && req.method === 'GET') {
+        sendJson(res, 200, { ok: true, ...historyDepth() });
+        return;
+    }
+    if ((pathname === '/api/undo' || pathname === '/api/redo') && req.method === 'POST') {
+        try {
+            const isUndo = pathname === '/api/undo';
+            const from = isUndo ? undoStack : redoStack;
+            const to = isUndo ? redoStack : undoStack;
+            if (from.length === 0) {
+                sendJson(res, 200, { ok: false, error: isUndo ? 'Nada que deshacer' : 'Nada que rehacer', ...historyDepth() });
+                return;
+            }
+            const entry = from.pop();
+            to.push({ tics: snapshotTics(), map: ssot.map, category: ssot.category, currentTic: ssot.currentTic });
+            const outLmp = path.join(OUT_DIR, `doomforge_edited_${ssot.map.toLowerCase()}_${ssot.category}.lmp`);
+            const host = await getPooledHost(ssot.wad, ssot.map, ssot.category, ssot.tasMode);
+            exportLMP(entry.tics, outLmp, {
+                skill: ssot.header?.skill ?? host.skill,
+                episode: host.episode,
+                map: host.mapNum,
+                respawn: ssot.header?.respawn ?? (host.category.respawn ? 1 : 0),
+                fast: ssot.header?.fast ?? (host.category.fast ? 1 : 0),
+                nomonsters: ssot.header?.nomonsters ?? (host.category.nomonsters ? 1 : 0)
+            });
+            await loadMapAndSimulationIntoSSOT({
+                wad: ssot.wad,
+                map: ssot.map,
+                category: ssot.category,
+                tasMode: ssot.tasMode,
+                lmpPath: outLmp,
+                tics: entry.tics,
+                header: ssot.header,
+                baseExitTic: ssot.baseExitTic,
+                message: `${isUndo ? 'Deshacer' : 'Rehacer'} aplicado (${entry.tics.length} tics)`
+            });
+            sendJson(res, 200, { ok: true, ...historyDepth(), state: buildStateSummary(true) });
+        } catch (err) {
+            sendJson(res, 500, { ok: false, error: err.message });
+        }
+        return;
+    }
+
+    // =========================================================================
+    // 4c. GHOST REPLAY (`POST /api/ghost`)
+    // =========================================================================
+    if (pathname === '/api/ghost' && req.method === 'POST') {
+        try {
+            const body = await readJsonBody(req);
+            const act = String(body.action || 'capture_current').toLowerCase();
+            if (act === 'clear') {
+                ssot.ghost = null;
+                ssot.lastMessage = 'Ghost Replay limpiado.';
+                persistAndBroadcast('ghost');
+                sendJson(res, 200, { ok: true, state: buildStateSummary(true) });
+                return;
+            }
+            if (act === 'capture_current') {
+                ssot.ghost = {
+                    name: `${ssot.map} (${ssot.totalTics}t)`,
+                    totalTics: ssot.totalTics,
+                    exitTic: ssot.exitTic,
+                    trace: ssot.trace.map(p => ({ x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z || 0), tic: p.tic }))
+                };
+                ssot.lastMessage = `Ghost fijado: ${ssot.ghost.name}`;
+                persistAndBroadcast('ghost');
+                sendJson(res, 200, { ok: true, state: buildStateSummary(true) });
+                return;
+            }
+            if (act === 'load') {
+                let buf = null;
+                let gName = body.name || 'Ghost.lmp';
+                if (body.lmpBase64) {
+                    buf = Buffer.from(body.lmpBase64, 'base64');
+                } else if (body.filePath) {
+                    const resolved = path.isAbsolute(body.filePath) ? body.filePath : path.join(__dirname, body.filePath);
+                    if (!fs.existsSync(resolved)) throw new Error(`No existe ${body.filePath}`);
+                    buf = fs.readFileSync(resolved);
+                    gName = path.basename(resolved);
+                }
+                if (!buf) throw new Error('Falta lmpBase64 o filePath para cargar Ghost.');
+                const parsed = parseLMP(buf);
+                const host = await getPooledHost(ssot.wad, ssot.map, ssot.category, ssot.tasMode);
+                const sim = host.replayTicSequence(parsed.tics, { recordTrace: true, headerOverrides: parsed.header });
+                ssot.ghost = {
+                    name: `${gName} (${parsed.tics.length}t)`,
+                    totalTics: parsed.tics.length,
+                    exitTic: sim.exitTic || null,
+                    trace: (sim.trace || []).map(p => ({ x: Math.round(p.x), y: Math.round(p.y), z: Math.round(p.z || 0), tic: p.tic }))
+                };
+                ssot.lastMessage = `Ghost cargado: ${ssot.ghost.name}`;
+                persistAndBroadcast('ghost');
+                sendJson(res, 200, { ok: true, state: buildStateSummary(true) });
+                return;
+            }
+            sendJson(res, 400, { ok: false, error: `Acción ghost desconocida: ${act}` });
+        } catch (err) {
+            sendJson(res, 500, { ok: false, error: err.message });
+        }
+        return;
+    }
+
+    // =========================================================================
     // 5. UNIFIED EXECUTION ENGINE (`POST /api/run`, `/api/shave`, `/api/train`)
     // =========================================================================
     if ((pathname === '/api/run' || pathname === '/api/shave' || pathname === '/api/train') && req.method === 'POST') {
@@ -659,8 +826,21 @@ const server = http.createServer(async (req, res) => {
             const category = (body.category || ssot.category).toLowerCase();
             const tasMode = (body.tasMode || ssot.tasMode) === 'unrestricted' ? 'unrestricted' : 'vanilla';
 
-            // Instant synchronous actions: `coach`, `gif`, `verify`, `export`
+            // Instant synchronous actions: `coach`, `coach_key`, `gif`, `verify`, `export`
+            if (action === 'coach_key') {
+                const mode = String(body.mode || body.keySlot || 'auto_rotate');
+                const poolInfo = setKeySelectionMode(mode);
+                ssot.coachStatus = getCoachStatus();
+                ssot.lastMessage = `Coach API Key mode -> ${poolInfo.mode} (${poolInfo.totalKeys} keys en pool)`;
+                persistAndBroadcast('coach_key', { keyPool: poolInfo });
+                sendJson(res, 200, { ok: true, keyPool: poolInfo, coachStatus: ssot.coachStatus });
+                return;
+            }
+
             if (action === 'coach') {
+                if (body.keySlot || body.mode) {
+                    setKeySelectionMode(String(body.keySlot || body.mode));
+                }
                 const curPt = ssot.trace[Math.max(0, ssot.currentTic - 1)] || {};
                 const decision = await decisionCoach.evaluateWindow({
                     map: ssot.map,
@@ -674,9 +854,10 @@ const server = http.createServer(async (req, res) => {
                     savedTics: ssot.savedTics
                 });
                 ssot.lastCoachDecision = decision;
-                ssot.lastMessage = `Coach (${decision.source}): macro=${decision.selectedMacro} | calidad=${decision.quality}`;
+                ssot.coachStatus = getCoachStatus();
+                ssot.lastMessage = `Coach (${decision.source}): tech=${decision.targetTechnique || decision.selectedMacro} | prio=${decision.shavePriorityLabel || decision.quality} | PRNG-lock=${decision.lockPrngCombat ? 'ON' : 'OFF'}`;
                 persistAndBroadcast('coach', { decision });
-                sendJson(res, 200, { ok: true, decision, coachStatus: getCoachStatus() });
+                sendJson(res, 200, { ok: true, decision, coachStatus: ssot.coachStatus });
                 return;
             }
 
@@ -707,21 +888,57 @@ const server = http.createServer(async (req, res) => {
                 const dsdaCandidates = [
                     process.env.DSDA_DOOM_EXE,
                     path.join(__dirname, 'dsda-doom.exe'),
+                    path.join(os.homedir(), 'Desktop', 'doom', 'dsda-doom.exe'),
                     path.join(os.homedir(), 'Desktop', 'Juegos', 'doom', 'dsda-doom.exe')
                 ].filter(Boolean);
                 const dsdaExe = dsdaCandidates.find(p => fs.existsSync(p));
                 if (dsdaExe) dsdaExeFound = true;
 
-                ssot.lastMessage = `Verificación Vanilla v1.9: ${verified ? 'DETERMINISTA OK (run1 == run2)' : 'DESYNC DETECTADO'} | Tics=${ssot.tics.length}${dsdaExeFound ? ' | dsda-doom.exe detectado' : ''}`;
+                const cl = Number(body.complevel || ssot.complevel || (mapName.startsWith('E') ? 3 : 2));
+                ssot.complevel = cl;
+                ssot.lastMessage = `Verificación Vanilla v1.9 (cl${cl}): ${verified ? 'DETERMINISTA OK (run1 == run2)' : 'DESYNC DETECTADO'} | Tics=${ssot.tics.length}${dsdaExeFound ? ' | dsda-doom.exe detectado' : ''}`;
                 persistAndBroadcast('verify');
                 sendJson(res, 200, {
                     ok: true,
                     verified,
+                    complevel: cl,
                     exited: r1.exited,
                     exitTic: r1.exitTic,
                     dsdaExeFound,
                     compliance: r1.compliance
                 });
+                return;
+            }
+
+            // Launch current demo in real DSDA-Doom engine (`-iwad ... -complevel ... -playdemo ...`)
+            if (action === 'play_dsda') {
+                const dsdaCandidates = [
+                    process.env.DSDA_DOOM_EXE,
+                    path.join(__dirname, 'dsda-doom.exe'),
+                    path.join(os.homedir(), 'Desktop', 'doom', 'dsda-doom.exe'),
+                    path.join(os.homedir(), 'Desktop', 'Juegos', 'doom', 'dsda-doom.exe')
+                ].filter(Boolean);
+                const dsdaExe = dsdaCandidates.find(p => fs.existsSync(p));
+                if (!dsdaExe) {
+                    sendJson(res, 404, { ok: false, error: 'No se encontró dsda-doom.exe en Desktop\\doom ni Desktop\\Juegos\\doom.' });
+                    return;
+                }
+                const outLmp = path.join(OUT_DIR, `live_preview_${ssot.map.toLowerCase()}.lmp`);
+                fs.mkdirSync(OUT_DIR, { recursive: true });
+                const buf = buildVanillaLmpBuffer(ssot.tics, ssot.header || {}, ssot.map);
+                fs.writeFileSync(outLmp, buf);
+                const wadPath = ssot.wadPath || resolveWadFile(ssot.wad, ssot.map);
+                const cl = String(body.complevel || ssot.complevel || (ssot.map.startsWith('E') ? '3' : '2'));
+                ssot.complevel = Number(cl);
+                const child = spawn(dsdaExe, ['-iwad', wadPath, '-complevel', cl, '-playdemo', outLmp], {
+                    cwd: path.dirname(dsdaExe),
+                    detached: true,
+                    stdio: 'ignore'
+                });
+                child.unref();
+                ssot.lastMessage = `Lanzado en Doom Real (DSDA-Doom cl${cl}): ${path.basename(outLmp)}`;
+                persistAndBroadcast('play_dsda');
+                sendJson(res, 200, { ok: true, exe: dsdaExe, lmp: outLmp, complevel: Number(cl) });
                 return;
             }
 
@@ -736,9 +953,17 @@ const server = http.createServer(async (req, res) => {
             const wadSlug = String(wadHint || '').replace(/\.wad$/i, '').toLowerCase();
 
             let scriptArgs;
+            const prevBaselineTics = ssot.seedBaselineTics || ssot.exitTic || ssot.totalTics || null;
             if (action === 'shave') {
-                scriptArgs = ['doomforge.mjs', 'shave', `--map=${mapName}`, `--category=${category}`, `--tas-mode=${tasMode}`, `--iters=${iters}`];
+                const coachFlag = body.coach || 'decision';
+                scriptArgs = ['doomforge.mjs', 'shave', `--map=${mapName}`, `--category=${category}`, `--tas-mode=${tasMode}`, `--iters=${iters}`, `--coach=${coachFlag}`];
                 if (wadSlug && wadSlug !== 'doom1' && wadSlug !== 'doom') scriptArgs.push(`--wad=${wadSlug}`);
+                if (ssot.tics && ssot.tics.length > 0 && ssot.exited) {
+                    fs.mkdirSync(OUT_DIR, { recursive: true });
+                    const seedFile = path.join(OUT_DIR, `_ssot_seed_${mapName.toLowerCase()}.lmp`);
+                    fs.writeFileSync(seedFile, buildVanillaLmpBuffer(ssot.tics, ssot.header || {}, mapName));
+                    scriptArgs.push(`--demo-file=${seedFile}`);
+                }
             } else if (action === 'campaign') {
                 const ep = body.episode || (mapName.startsWith('E') ? mapName[1] : '1');
                 scriptArgs = ['episode1_doom1_runner.mjs', `--category=${category}`, `--tas-mode=${tasMode}`, '--seed=human', `--iters=${Math.min(35, iters)}`];
@@ -778,13 +1003,14 @@ const server = http.createServer(async (req, res) => {
                     map: mapName,
                     category,
                     tasMode,
+                    seedBaselineTics: prevBaselineTics,
                     lmpPath: fs.existsSync(shavedOut) ? shavedOut : null,
                     message: code === 0
                         ? `Listo: ${mapName} [${category}] -> ${ssot.totalTics} tics`
                         : `Proceso terminó con código ${code}`
                 });
                 if (code === 0) {
-                    ssot.lastMessage = `⚡ Optimizado ${mapName} [${category}]: ${ssot.totalTics} tics (${(ssot.totalTics / 35).toFixed(2)}s)${ssot.savedTics > 0 ? ` · Ahorró -${ssot.savedTics} tics!` : ' · Verificado Vanilla v1.9'}`;
+                    ssot.lastMessage = `⚡ Optimizado ${mapName} [${category}]: ${ssot.totalTics} tics (${(ssot.totalTics / 35).toFixed(2)}s)${ssot.savedTics > 0 ? ` · Ahorró +${ssot.savedTics} tics (-${(ssot.savedTics / 35).toFixed(2)}s)` : ' · Verificado Vanilla v1.9'}`;
                     persistAndBroadcast('job_finished');
                 }
             });
@@ -884,9 +1110,20 @@ const server = http.createServer(async (req, res) => {
         const wadParam = parsedUrl.searchParams.get('wad') || ssot.wad;
         const mapParam = (parsedUrl.searchParams.get('map') || ssot.map).toUpperCase();
         const source = parsedUrl.searchParams.get('source') || 'auto';
+        const extractAll = parsedUrl.searchParams.get('all') === '1';
         const category = (parsedUrl.searchParams.get('category') || ssot.category).toLowerCase();
         try {
             const wadPath = resolveWadFile(wadParam, mapParam);
+            if (extractAll) {
+                const allRes = extractAllWadWaypoints(wadPath);
+                fs.mkdirSync(OUT_DIR, { recursive: true });
+                const outFile = path.join(OUT_DIR, `waypoints_${path.basename(wadPath, '.wad')}_all.json`);
+                fs.writeFileSync(outFile, JSON.stringify(allRes, null, 2));
+                ssot.lastMessage = `WAD completo extraído: ${allRes.totalMaps} mapas, ${allRes.totalWaypoints} waypoints (${path.basename(outFile)})`;
+                persistAndBroadcast('waypoints_all');
+                sendJson(res, 200, { ok: true, wad: path.basename(wadPath), outFile, ...allRes });
+                return;
+            }
             const geom = extractMapGeometry(wadPath, mapParam);
             const linedefs = (geom.lines || []).map(l => [l.p1.x, l.p1.y, l.p2.x, l.p2.y, l.isExit ? 3 : (l.isDoor ? 2 : (l.isBlockingWall ? 1 : 0))]);
             let waypoints = extractWaypoints(wadPath, mapParam);
@@ -921,15 +1158,67 @@ const server = http.createServer(async (req, res) => {
         return;
     }
 
-    if (pathname === '/api/dsda-demo') {
+    if (pathname === '/api/dsda-ranking') {
         const mapParam = (parsedUrl.searchParams.get('map') || ssot.map).toUpperCase();
         const wadParam = (parsedUrl.searchParams.get('wad') || ssot.wad).replace(/\.wad$/i, '').toLowerCase();
         const catParam = (parsedUrl.searchParams.get('category') || ssot.category).toLowerCase();
         try {
-            const args = ['dsda_harvester.py', `--map=${mapParam}`, `--category=${catParam}`, '--human'];
-            if (wadParam && wadParam !== 'doom1') args.push(`--wad=${wadParam}`);
-            const out = execFileSync('python', args, { cwd: __dirname, encoding: 'utf8', timeout: 25000 });
-            const meta = JSON.parse(out);
+            const slug = wadParam === 'doom1' ? 'doom' : wadParam;
+            const cacheDir = path.join(__dirname, 'dsda_cache');
+            const items = [];
+            if (fs.existsSync(cacheDir)) {
+                const files = fs.readdirSync(cacheDir).filter(f => f.endsWith('_list.json') && f.toLowerCase().includes(mapParam.toLowerCase()));
+                for (const f of files) {
+                    try {
+                        const arr = JSON.parse(fs.readFileSync(path.join(cacheDir, f), 'utf8'));
+                        for (const it of arr) {
+                            if (it.lmpPath && fs.existsSync(it.lmpPath)) {
+                                items.push({
+                                    label: `[${it.tas ? 'TAS' : 'HUMAN'}] ${it.time || '?'} (${it.estimatedTics || '?'}t) · ${(it.players || []).join(', ')} · ${it.lmpName}`,
+                                    tas: Boolean(it.tas),
+                                    time: it.time || '',
+                                    estimatedTics: Number(it.estimatedTics || 999999),
+                                    players: it.players || [],
+                                    category: it.category || catParam,
+                                    lmpPath: it.lmpPath,
+                                    lmpName: it.lmpName || path.basename(it.lmpPath)
+                                });
+                            }
+                        }
+                    } catch {}
+                }
+            }
+            // Deduplicate by lmpPath and sort fastest first
+            const seen = new Set();
+            const ranked = items.filter(x => {
+                if (seen.has(x.lmpPath)) return false;
+                seen.add(x.lmpPath);
+                return true;
+            }).sort((a, b) => a.estimatedTics - b.estimatedTics);
+            sendJson(res, 200, { ok: true, wad: slug, map: mapParam, category: catParam, count: ranked.length, demos: ranked });
+        } catch (err) {
+            sendJson(res, 500, { ok: false, error: err.message });
+        }
+        return;
+    }
+
+    if (pathname === '/api/dsda-demo') {
+        const mapParam = (parsedUrl.searchParams.get('map') || ssot.map).toUpperCase();
+        const wadParam = (parsedUrl.searchParams.get('wad') || ssot.wad).replace(/\.wad$/i, '').toLowerCase();
+        const catParam = (parsedUrl.searchParams.get('category') || ssot.category).toLowerCase();
+        const includeTas = parsedUrl.searchParams.get('tas') === '1';
+        const directLmp = parsedUrl.searchParams.get('lmpPath') || '';
+        try {
+            let meta = null;
+            if (directLmp && fs.existsSync(directLmp)) {
+                meta = { lmpPath: directLmp, lmpName: path.basename(directLmp), map: mapParam, category: catParam };
+            } else {
+                const args = ['dsda_harvester.py', `--map=${mapParam}`, `--category=${catParam}`];
+                if (!includeTas) args.push('--human');
+                if (wadParam && wadParam !== 'doom1') args.push(`--wad=${wadParam}`);
+                const out = execFileSync('python', args, { cwd: __dirname, encoding: 'utf8', timeout: 25000 });
+                meta = JSON.parse(out);
+            }
             await loadMapAndSimulationIntoSSOT({
                 wad: wadParam,
                 map: mapParam,

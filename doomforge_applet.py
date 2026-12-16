@@ -72,14 +72,46 @@ def is_server_online(port: int = SERVER_PORT) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
+def resolve_gemini_api_key_silently() -> str:
+    val = os.environ.get("GEMINI_API_KEY", "").strip()
+    if val:
+        return val
+    env_file = ROOT_DIR / ".env"
+    if env_file.exists():
+        try:
+            for line in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                s = line.strip()
+                if s.startswith("GEMINI_API_KEY="):
+                    v = s.split("=", 1)[1].strip().strip('"').strip("'")
+                    if v:
+                        os.environ["GEMINI_API_KEY"] = v
+                        return v
+        except Exception:
+            pass
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Environment") as k:
+                v, _ = winreg.QueryValueEx(k, "GEMINI_API_KEY")
+                v = str(v).strip()
+                if v:
+                    os.environ["GEMINI_API_KEY"] = v
+                    return v
+        except Exception:
+            pass
+    return ""
+
+
 def ensure_ssot_server_running() -> subprocess.Popen | None:
     if is_server_online(SERVER_PORT):
         return None
+    resolve_gemini_api_key_silently()
     node_bin = shutil.which("node") or "node"
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.Popen(
         [node_bin, "server_tas.mjs"],
         cwd=str(ROOT_DIR),
+        env=os.environ.copy(),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         creationflags=creation_flags,
@@ -186,6 +218,13 @@ def launch_gui() -> int:
     style.configure("Bg.TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 9))
     style.configure("Brand.TLabel", background=PANEL, foreground=CYAN, font=("Segoe UI", 10, "bold"))
     style.configure("TCombobox", fieldbackground="#0e1525", background=PANEL2, foreground=TEXT)
+    style.map(
+        "TCombobox",
+        fieldbackground=[("readonly", "#0e1525")],
+        foreground=[("readonly", TEXT)],
+        selectbackground=[("readonly", "#1e293b")],
+        selectforeground=[("readonly", TEXT)],
+    )
     style.configure("TNotebook", background=PANEL, borderwidth=0)
     style.configure("TNotebook.Tab", background="#0e1525", foreground=MUTED, padding=(8, 5), font=("Segoe UI", 9, "bold"))
     style.map("TNotebook.Tab", background=[("selected", PANEL)], foreground=[("selected", CYAN)])
@@ -254,6 +293,21 @@ def launch_gui() -> int:
         cursor="hand2",
     )
     btn_3d.pack(side=tk.RIGHT, padx=(6, 0))
+
+    btn_dsda_play = tk.Button(
+        topbar,
+        text="🎮 Doom Real (DSDA)",
+        bg="#dc2626",
+        fg="#ffffff",
+        activebackground="#ef4444",
+        activeforeground="#ffffff",
+        relief=tk.FLAT,
+        font=("Segoe UI", 9, "bold"),
+        padx=10,
+        pady=4,
+        cursor="hand2",
+    )
+    btn_dsda_play.pack(side=tk.RIGHT, padx=(6, 0))
 
     btn_shave = tk.Button(
         topbar,
@@ -412,6 +466,10 @@ def launch_gui() -> int:
     tk.Checkbutton(edit_row, text="U", variable=use_var, bg=PANEL, fg=TEXT, selectcolor="#0e1525").pack(side=tk.LEFT)
     tk.Checkbutton(edit_row, text="A", variable=atk_var, bg=PANEL, fg=TEXT, selectcolor="#0e1525").pack(side=tk.LEFT)
 
+    btn_redo = tk.Button(edit_row, text="↪", bg="#1e293b", fg=TEXT, relief=tk.FLAT, padx=6)
+    btn_redo.pack(side=tk.RIGHT, padx=(2, 0))
+    btn_undo = tk.Button(edit_row, text="↩", bg="#1e293b", fg=TEXT, relief=tk.FLAT, padx=6)
+    btn_undo.pack(side=tk.RIGHT, padx=(2, 0))
     btn_splice = tk.Button(edit_row, text="Splice", bg="#0284c7", fg="#fff", relief=tk.FLAT, padx=8)
     btn_splice.pack(side=tk.RIGHT)
 
@@ -466,6 +524,8 @@ def launch_gui() -> int:
 
     btn_wp = tk.Button(tab2, text="📍 Extraer Waypoints (WAD / DSDA Web)", bg=PANEL2, fg=TEXT, relief=tk.FLAT, pady=5)
     btn_wp.pack(fill=tk.X, pady=3)
+    btn_wp_all = tk.Button(tab2, text="🗺 Extraer Waypoints WAD Completo (Todos los Mapas)", bg="#1d4ed8", fg="#fff", relief=tk.FLAT, pady=5)
+    btn_wp_all.pack(fill=tk.X, pady=3)
     btn_neat = tk.Button(tab2, text="🧬 Entrenar NEAT Neuro-Evolutivo", bg="#0284c7", fg="#fff", relief=tk.FLAT, pady=5)
     btn_neat.pack(fill=tk.X, pady=3)
     btn_camp = tk.Button(tab2, text="🏁 Optimizar Episodio / Campaña Completa", bg="#7e22ce", fg="#fff", relief=tk.FLAT, pady=5)
@@ -474,8 +534,17 @@ def launch_gui() -> int:
     tk.Label(tab2, text="GEMINI DECISION COACH (gemini-decision-1)", bg=PANEL, fg=CYAN, font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(12, 2))
     coach_badge_var = tk.StringVar(value="Estado: Offline Determinista $0")
     tk.Label(tab2, textvariable=coach_badge_var, bg="#0e1525", fg=GREEN, padx=6, pady=4).pack(fill=tk.X, pady=2)
+    key_row = tk.Frame(tab2, bg=PANEL)
+    key_row.pack(fill=tk.X, pady=(2, 4))
+    tk.Label(key_row, text="API Key Pool:", bg=PANEL, fg=TEXT, font=("Segoe UI", 8)).pack(side=tk.LEFT)
+    coach_key_var = tk.StringVar(value="Auto-Rotar (Pool)")
+    coach_key_cb = ttk.Combobox(key_row, textvariable=coach_key_var, values=["Auto-Rotar (Pool)"], state="readonly", width=26)
+    coach_key_cb.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(6, 0))
+    coach_key_map = {"Auto-Rotar (Pool)": "auto_rotate"}
     btn_coach = tk.Button(tab2, text="🧠 Evaluar Ventana con Decision Coach", bg="#059669", fg="#fff", relief=tk.FLAT, pady=5)
     btn_coach.pack(fill=tk.X, pady=4)
+    btn_apply_coach = tk.Button(tab2, text="✨ Aplicar Sugerencia Coach (Brute-Force)", bg="#0284c7", fg="#fff", relief=tk.FLAT, pady=5)
+    btn_apply_coach.pack(fill=tk.X, pady=(0, 4))
     coach_out_var = tk.StringVar(value="Contrato v1beta ai.decisions.create listo.")
     tk.Label(tab2, textvariable=coach_out_var, bg="#0e1525", fg=TEXT, wraplength=375, justify="left", padx=6, pady=6).pack(fill=tk.X)
 
@@ -489,8 +558,24 @@ def launch_gui() -> int:
     tk.Entry(tab3, textvariable=slug_var, bg="#0e1525", fg=TEXT).pack(fill=tk.X, pady=4)
     btn_reg_slug = tk.Button(tab3, text="➕ Registrar Slug WAD en Catálogo DSDA", bg=PANEL2, fg=TEXT, relief=tk.FLAT, pady=5)
     btn_reg_slug.pack(fill=tk.X, pady=3)
-    btn_fetch_dsda = tk.Button(tab3, text="🌐 Descargar Demo/Seed DSDA para Mapa Actual", bg="#059669", fg="#fff", relief=tk.FLAT, pady=5)
+    btn_fetch_dsda = tk.Button(tab3, text="🌐 Descargar Demo Human DSDA (Mapa Actual)", bg="#059669", fg="#fff", relief=tk.FLAT, pady=5)
     btn_fetch_dsda.pack(fill=tk.X, pady=3)
+    btn_fetch_tas = tk.Button(tab3, text="⚡ Descargar Mejor TAS DSDA (Para Mejorar)", bg="#7e22ce", fg="#fff", relief=tk.FLAT, pady=5)
+    btn_fetch_tas.pack(fill=tk.X, pady=3)
+
+    tk.Label(tab3, text="RANKING DEMOS LOCALES / DSDA (HUMAN + TAS)", bg=PANEL, fg=CYAN, font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(10, 4))
+    rank_box = tk.Frame(tab3, bg=PANEL)
+    rank_box.pack(fill=tk.X, pady=(0, 6))
+    ranking_var = tk.StringVar(value="(Pulsa Actualizar Ranking)")
+    ranking_cb = ttk.Combobox(rank_box, textvariable=ranking_var, values=[], state="readonly", width=36)
+    ranking_cb.pack(fill=tk.X, expand=True)
+    ranking_map = {}
+    rank_btn_row = tk.Frame(tab3, bg=PANEL)
+    rank_btn_row.pack(fill=tk.X, pady=(4, 6))
+    btn_refresh_rank = tk.Button(rank_btn_row, text="🔄 Actualizar Ranking", bg=PANEL2, fg=TEXT, relief=tk.FLAT, pady=5)
+    btn_refresh_rank.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+    btn_load_rank = tk.Button(rank_btn_row, text="▶ Cargar Demo Elegida", bg="#0284c7", fg="#fff", relief=tk.FLAT, pady=5)
+    btn_load_rank.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(4, 0))
 
     # --- TAB 4: EXPORTAR, VERIFICAR & MEDIA ---
     tk.Label(tab4, text="EXPORTAR & VERIFICAR VANILLA DOOM v1.9", bg=PANEL, fg=CYAN, font=("Segoe UI", 8, "bold")).pack(anchor="w")
@@ -506,14 +591,24 @@ def launch_gui() -> int:
     # =========================================================================
     # RENDERING & SSOT SYNC FUNCTIONS
     # =========================================================================
+    preview_3d_item = {"id": None}
+
     def draw_preview():
-        preview_canvas.delete("all")
         cw = max(320, preview_canvas.winfo_width())
         ch = max(200, preview_canvas.winfo_height())
 
         if app_state["view3d"] and app_state["photo3d"] is not None:
-            preview_canvas.create_image(cw // 2, ch // 2, image=app_state["photo3d"], anchor="center")
+            if preview_3d_item["id"] is None or preview_canvas.type(preview_3d_item["id"]) != "image":
+                preview_canvas.delete("all")
+                preview_3d_item["id"] = preview_canvas.create_image(
+                    cw // 2, ch // 2, image=app_state["photo3d"], anchor="center"
+                )
+            else:
+                preview_canvas.coords(preview_3d_item["id"], cw // 2, ch // 2)
+                preview_canvas.itemconfigure(preview_3d_item["id"], image=app_state["photo3d"])
         else:
+            preview_3d_item["id"] = None
+            preview_canvas.delete("all")
             lines = app_state["linedefs"]
             if lines:
                 min_x = min(min(l[0], l[2]) for l in lines)
@@ -561,45 +656,38 @@ def launch_gui() -> int:
                 font=("Segoe UI", 9, "bold"),
             )
 
+    frame3d_state = {"in_flight": False, "last_tic": -1}
+
     def refresh_3d_frame_async():
         if not app_state["view3d"]:
             return
-
         tic_req = app_state["currentTic"]
+        if frame3d_state["in_flight"] or frame3d_state["last_tic"] == tic_req:
+            return
+        frame3d_state["in_flight"] = True
 
         def worker():
             try:
-                res = api_request(f"/api/frame?tic={tic_req}&format=json", timeout=4.0)
-                b64 = res.get("bmpBase64", "")
-                if not b64:
+                url = f"{BASE_URL}/api/frame?tic={tic_req}&format=ppm&w=320&h=200"
+                req = urllib.request.Request(url, method="GET")
+                with urllib.request.urlopen(req, timeout=2.0) as resp:
+                    ppm = resp.read()
+                if not ppm.startswith(b"P6\n"):
                     return
-                raw = base64.b64decode(b64)
-                # Convert 24-bit BMP to PPM P6 in memory for native Tkinter PhotoImage (zero Pillow dependency!)
-                w = res.get("width", 320)
-                h = res.get("height", 200)
-                stride = (w * 3 + 3) & ~3
-                rgb_out = bytearray(w * h * 3)
-                for y in range(h):
-                    s_row = 54 + y * stride
-                    d_row = y * w * 3
-                    for x in range(w):
-                        s = s_row + x * 3
-                        d = d_row + x * 3
-                        rgb_out[d] = raw[s + 2]
-                        rgb_out[d + 1] = raw[s + 1]
-                        rgb_out[d + 2] = raw[s]
-                ppm = f"P6\n{w} {h}\n255\n".encode("ascii") + bytes(rgb_out)
 
                 def apply_img():
                     if app_state["closing"]:
                         return
                     img = tk.PhotoImage(data=ppm)
                     app_state["photo3d"] = img.zoom(2, 2)
+                    frame3d_state["last_tic"] = tic_req
                     draw_preview()
 
                 root.after(0, apply_img)
             except Exception:
                 pass
+            finally:
+                frame3d_state["in_flight"] = False
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -701,7 +789,25 @@ def launch_gui() -> int:
             cat_var.set(app_state["category"])
             tas_mode_var.set(app_state["tasMode"])
             if s.get("coachStatus"):
-                coach_badge_var.set(f"Estado: {s['coachStatus'].get('badge', 'Offline Determinista $0')}")
+                cs = s["coachStatus"]
+                coach_badge_var.set(f"Estado: {cs.get('badge', 'Offline Determinista $0')}")
+                kp = cs.get("keyPool") or {}
+                slots = kp.get("slots") or []
+                if slots:
+                    opts = ["Auto-Rotar Free ($0)", f"Auto-Rotar Todas ({len(slots)})"]
+                    coach_key_map.clear()
+                    coach_key_map[opts[0]] = "auto_rotate_free"
+                    coach_key_map[opts[1]] = "auto_rotate"
+                    cur_mode = kp.get("mode", "auto_rotate_free")
+                    cur_disp = opts[1] if cur_mode == "auto_rotate" else opts[0]
+                    for sl in slots:
+                        disp = f"#{sl['index'] + 1} {sl['label']} ({sl['masked']})"
+                        opts.append(disp)
+                        coach_key_map[disp] = sl["id"]
+                        if cur_mode == sl["id"]:
+                            cur_disp = disp
+                    coach_key_cb["values"] = opts
+                    coach_key_var.set(cur_disp)
             if s.get("lastMessage"):
                 status_var.set(s["lastMessage"])
         finally:
@@ -847,6 +953,10 @@ def launch_gui() -> int:
         )
 
     btn_splice.configure(command=on_splice_direct)
+    btn_undo.configure(command=lambda: async_api("/api/undo", "POST", {}, lambda r: apply_full_state(r.get("state", {})) if r.get("ok") else status_var.set(r.get("error", "Sin historial Undo"))))
+    btn_redo.configure(command=lambda: async_api("/api/redo", "POST", {}, lambda r: apply_full_state(r.get("state", {})) if r.get("ok") else status_var.set(r.get("error", "Sin historial Redo"))))
+    root.bind("<Control-z>", lambda _e: btn_undo.invoke())
+    root.bind("<Control-y>", lambda _e: btn_redo.invoke())
 
     btn_bf.configure(
         command=lambda: async_api(
@@ -884,22 +994,57 @@ def launch_gui() -> int:
     root.bind("<KeyRelease>", lambda e: app_state["heldKeys"].discard(e.keysym.lower()))
 
     # Tab 2 buttons
+    btn_dsda_play.configure(command=lambda: async_api("/api/run", "POST", {"action": "play_dsda"}, lambda r: status_var.set(f"DSDA-Doom cl{r.get('complevel', 3)} lanzado: {Path(r.get('lmp', '')).name}") if r.get("ok") else status_var.set(f"Aviso DSDA: {r.get('error')}")))
     btn_wp.configure(command=lambda: async_api(f"/api/waypoints?wad={app_state['wad']}&map={app_state['map']}&source={wp_src_var.get()}&category={app_state['category']}", "GET", None, lambda _r: async_api("/api/state", "GET", None, apply_full_state)))
+    btn_wp_all.configure(command=lambda: async_api(f"/api/waypoints?wad={app_state['wad']}&all=1", "GET", None, lambda r: status_var.set(f"WAD completo extraído: {r.get('totalMaps', 0)} mapas, {r.get('totalWaypoints', 0)} waypoints")))
     btn_neat.configure(command=lambda: async_api("/api/run", "POST", {"action": "neat", "generations": iters_var.get()}))
     btn_camp.configure(command=lambda: async_api("/api/run", "POST", {"action": "campaign", "episode": app_state["map"][1] if app_state["map"].startswith("E") else "1", "iters": iters_var.get()}))
 
-    def on_ask_coach():
-        coach_out_var.set("Consultando gemini-decision-1...")
+    def on_key_slot_change(_evt=None):
+        mode = coach_key_map.get(coach_key_var.get(), "auto_rotate")
         async_api(
             "/api/run",
             "POST",
-            {"action": "coach"},
-            lambda r: coach_out_var.set(
-                f"[{r.get('decision', {}).get('source')}] Macro: {r.get('decision', {}).get('selectedMacro')} | Calidad: {r.get('decision', {}).get('quality')}"
-            ),
+            {"action": "coach_key", "mode": mode},
+            lambda r: coach_badge_var.set(f"Estado: {(r.get('coachStatus') or {}).get('badge', 'Online: gemini-decision-1 (Free Tier)')}"),
+        )
+
+    coach_key_cb.bind("<<ComboboxSelected>>", on_key_slot_change)
+
+    last_coach_state = {"radius": 8, "tech": "sr50_straight_optimize"}
+
+    def on_ask_coach():
+        coach_out_var.set("Consultando gemini-decision-1...")
+        mode = coach_key_map.get(coach_key_var.get(), "auto_rotate")
+        def _apply_coach(r):
+            d = r.get("decision", {})
+            st_c = r.get("coachStatus", {})
+            if st_c.get("badge"):
+                coach_badge_var.set(f"Estado: {st_c.get('badge')}")
+            slot_info = d.get("keySlot") or {}
+            slot_txt = f" | Slot: {slot_info.get('label')} ({slot_info.get('masked')})" if slot_info else ""
+            opp_txt = "SÍ" if d.get("hasShaveOpportunity", True) else "NO"
+            rad_txt = d.get("searchRadius") or "medium_8_tics"
+            last_coach_state["radius"] = 3 if rad_txt == "tight_3_tics" else (15 if rad_txt == "wide_15_tics" else 8)
+            last_coach_state["tech"] = d.get("targetTechnique") or "sr50_straight_optimize"
+            coach_out_var.set(
+                f"[{d.get('source')}] Shave: {opp_txt} | Técnica: {d.get('targetTechnique') or d.get('selectedMacro')} | Prioridad: {d.get('shavePriorityLabel') or d.get('quality')} | Radio: {rad_txt} | PRNG-lock: {'ON' if d.get('lockPrngCombat') else 'OFF'}{slot_txt}"
+            )
+        async_api("/api/run", "POST", {"action": "coach", "keySlot": mode}, _apply_coach)
+
+    def on_apply_coach():
+        rad = int(last_coach_state.get("radius", 8))
+        cur = int(app_state.get("currentTic", 1))
+        status_var.set(f"✨ Aplicando sugerencia Coach ({last_coach_state['tech']}, radio={rad}t)...")
+        async_api(
+            "/api/splice",
+            "POST",
+            {"ops": [{"op": "bruteforce_window", "startTic": cur, "endTic": cur + rad}]},
+            lambda r: apply_full_state(r.get("state", {})) if r.get("ok") else status_var.set(r.get("error", "Sin mejora local")),
         )
 
     btn_coach.configure(command=on_ask_coach)
+    btn_apply_coach.configure(command=on_apply_coach)
 
     # Tab 3 buttons
     def browse_local_wad():
@@ -909,7 +1054,43 @@ def launch_gui() -> int:
 
     btn_browse_wad.configure(command=browse_local_wad)
     btn_reg_slug.configure(command=lambda: async_api("/api/wads", "POST", {"slug": slug_var.get().strip()}, lambda r: status_var.set(f"DSDA registrado: {r.get('slug', slug_var.get())}")))
-    btn_fetch_dsda.configure(command=lambda: async_api("/api/wads", "POST", {"harvestSeed": True, "slug": slug_var.get().strip(), "map": app_state["map"], "category": app_state["category"]}, lambda _r: async_api("/api/state", "GET", None, apply_full_state)))
+    def on_refresh_ranking(select_lmp_name=None):
+        def _apply_rank(r):
+            demos = r.get("demos") or []
+            ranking_map.clear()
+            labels = []
+            picked = None
+            for d in demos:
+                lbl = d.get("label") or d.get("lmpName", "demo")
+                ranking_map[lbl] = d.get("lmpPath", "")
+                labels.append(lbl)
+                if select_lmp_name and select_lmp_name.lower() in lbl.lower():
+                    picked = lbl
+            ranking_cb["values"] = labels
+            if labels:
+                ranking_var.set(picked or labels[0])
+                status_var.set(f"Ranking {app_state['map']}: {len(labels)} demos (Human + TAS) listas")
+            else:
+                ranking_var.set("(Sin demos en caché — descarga Human o TAS arriba)")
+        async_api(f"/api/dsda-ranking?wad={app_state['wad']}&map={app_state['map']}&category={app_state['category']}", "GET", None, _apply_rank)
+
+    def _after_dsda_fetch(res):
+        lmp_name = (res or {}).get("lmpFile") or (res or {}).get("lmpName") or ""
+        async_api("/api/state", "GET", None, lambda s: (apply_full_state(s), on_refresh_ranking(lmp_name)))
+
+    btn_fetch_dsda.configure(command=lambda: async_api("/api/wads", "POST", {"harvestSeed": True, "slug": slug_var.get().strip(), "map": app_state["map"], "category": app_state["category"]}, _after_dsda_fetch))
+    btn_fetch_tas.configure(command=lambda: async_api(f"/api/dsda-demo?wad={app_state['wad']}&map={app_state['map']}&category={app_state['category']}&tas=1", "GET", None, _after_dsda_fetch))
+
+    def on_load_ranked():
+        sel = ranking_map.get(ranking_var.get(), "")
+        if not sel:
+            status_var.set("Primero actualiza el ranking y elige una demo.")
+            return
+        q = urllib.parse.quote(sel, safe="")
+        async_api(f"/api/dsda-demo?wad={app_state['wad']}&map={app_state['map']}&category={app_state['category']}&lmpPath={q}", "GET", None, lambda _r: async_api("/api/state", "GET", None, apply_full_state))
+
+    btn_refresh_rank.configure(command=on_refresh_ranking)
+    btn_load_rank.configure(command=on_load_ranked)
 
     # Tab 4 buttons
     def export_lmp_dialog():

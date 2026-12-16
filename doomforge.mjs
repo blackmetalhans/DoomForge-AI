@@ -4,7 +4,8 @@ import path from 'path';
 import { spawn, execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { TASHost, SPEEDRUN_CATEGORIES } from './tas_host.mjs';
-import { evolveDemoTrajectory, runTraining } from './train_neat.mjs';
+import { evolveDemoTrajectory, evolveDemoTrajectoryWithCoach, runTraining } from './train_neat.mjs';
+import { loadGeminiEnvSilently, getCoachStatus } from './gemini_decision_coach.mjs';
 import { runDoom1Episode1 } from './episode1_doom1_runner.mjs';
 import { exportLMP, parseLMP } from './tas_doom2_runner.mjs';
 import {
@@ -66,10 +67,12 @@ function writeLiveStateSnapshot(outDir, payload) {
 }
 
 async function cmdShave(restArgs) {
+    loadGeminiEnvSilently();
     const mapName = (getOpt(restArgs, 'map', 'E1M1')).toUpperCase();
     const wadSlug = getOpt(restArgs, 'wad', '');
     const category = (getOpt(restArgs, 'category', 'uv_speed')).toLowerCase();
     const tasMode = (getOpt(restArgs, 'tas-mode', 'vanilla')).toLowerCase() === 'unrestricted' ? 'unrestricted' : 'vanilla';
+    const coachMode = (getOpt(restArgs, 'coach', 'local')).toLowerCase();
     const iters = parseInt(getOpt(restArgs, 'iters', '60'), 10);
     const iwad = path.resolve(getOpt(restArgs, 'iwad', resolveWadFile(wadSlug, mapName)));
     let demoFile = getOpt(restArgs, 'demo-file', '');
@@ -106,10 +109,12 @@ async function cmdShave(restArgs) {
         throw new Error(`Seed demo ${path.basename(demoFile)} did not reach exit on ${mapName} (tics=${base.totalDemoTics}).`);
     }
 
-    console.log(`🔥 [DoomForge AI :: Shaver] Seed=${path.basename(demoFile)} | Map=${mapName} | Cat=${category} | Mode=${tasMode}`);
+    console.log(`🔥 [DoomForge AI :: Shaver] Seed=${path.basename(demoFile)} | Map=${mapName} | Cat=${category} | Mode=${tasMode} | Coach=${coachMode}`);
     console.log(`   Baseline Exit: ${base.exitTic} tics (${(base.exitTic / 35).toFixed(2)}s) | Kills=${base.finalStats.kills}/${base.finalStats.totalKills} | Secrets=${base.finalStats.secrets}/${base.finalStats.totalSecrets}`);
 
-    const shaved = evolveDemoTrajectory(host, base.tics, { iterations: iters, tasMode });
+    const shaved = (coachMode === 'decision' || coachMode === 'gemini')
+        ? await evolveDemoTrajectoryWithCoach(host, base.tics, { iterations: iters, tasMode, coachMode })
+        : evolveDemoTrajectory(host, base.tics, { iterations: iters, tasMode });
     const outPath = path.resolve(getOpt(restArgs, 'out', path.join(outDir, `doomforge_shaved_${mapName.toLowerCase()}_${category}_${tasMode}.lmp`)));
 
     const lmpBuf = exportLMP(shaved.tics, outPath, {
@@ -155,12 +160,17 @@ async function cmdShave(restArgs) {
         baseTrajectory: base.trajectory || [],
         rawTics: shaved.tics,
         tics: trace,
-        coachCalls: 0,
-        coachInputTokens: 0
+        coachCalls: shaved.coachReport?.totalCalls || 0,
+        coachInputTokens: shaved.coachReport?.inputTokens || 0,
+        coachStatus: getCoachStatus(),
+        coachReport: shaved.coachReport || null
     });
 
     console.log(`🏆 [DoomForge AI :: Result] ${shaved.startExitTics} -> ${shaved.finalExitTics} tics (Shaved: -${shaved.savedTics} tics / -${(shaved.savedTics / 35).toFixed(2)}s)`);
-    console.log(`   Breakdown: tail=-${shaved.stageBreakdown.tailSaved}t | splice=-${shaved.stageBreakdown.spliceSaved}t | polish=-${shaved.stageBreakdown.polishSaved}t`);
+    console.log(`   Breakdown: tail=-${shaved.stageBreakdown.tailSaved}t | splice=-${shaved.stageBreakdown.spliceSaved}t | polish=-${shaved.stageBreakdown.polishSaved}t | prngLocked=${shaved.stageBreakdown.prngLockedWindows || 0} | skipped=${shaved.stageBreakdown.skippedWindows || 0}`);
+    if (shaved.coachReport?.enabled) {
+        console.log(`   🧠 Decision Coach (${shaved.coachReport.source}): windows=${shaved.coachReport.evaluatedWindows} | live=${shaved.coachReport.liveCalls} | fallback=${shaved.coachReport.fallbackCalls} | inTokens=${shaved.coachReport.inputTokens} | outTokens=0 | PRNG-locked=${shaved.coachReport.prngLockedCount}`);
+    }
     console.log(`   Verified v1.9 LMP: ${outPath} (${lmpBuf.length} bytes) | Deterministic=${deterministic} | CategoryValid=${shaved.compliance.valid} | Waypoints=${denseWps.length}`);
 }
 

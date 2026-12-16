@@ -105,7 +105,11 @@ node doomforge.mjs test
 
 ## 🧠 Coach Opcional `gemini-decision-1` (`$0.00 CLP` Offline-First)
 
-DoomForge AI funciona **100% offline a costo `$0`** de fábrica con su motor determinista local (`Offline Determinista $0`). Si opcionalmente defines `GEMINI_API_KEY`, `gemini_decision_coach.mjs` consulta **`gemini-decision-1`** mediante `@google/genai` (`httpOptions: { apiVersion: "v1beta" }`, `ai.decisions.create`) con 3 decisiones tipadas sin tokens de salida (`is_stuck_or_desync` `noul`, `best_macro` `choice`, `window_quality` `score`) y umbral `confidence >= 0.70`, volviendo automáticamente al modo offline si no hay llave o internet.
+DoomForge AI funciona **100% offline a costo `$0`** de fábrica con su motor determinista local (`Offline Determinista $0`). Si opcionalmente defines `GEMINI_API_KEY`, `gemini_decision_coach.mjs` consulta **`gemini-decision-1`** mediante `@google/genai` (`httpOptions: { apiVersion: "v1beta" }`, `ai.decisions.create`) con 5 decisiones tipadas sin tokens de salida por ventana de telemetría (`has_shave_opportunity`, `lock_prng_combat`, `target_xdre_technique`, `shave_priority`, `search_radius`) y umbral `confidence >= 0.70`. Soporta un pool de llaves (`GEMINI_API_KEY_1..N`) con rotación y failover, y vuelve automáticamente al modo offline si no hay llave o internet. Copia `.env.example` a `.env` para configurarlo.
+
+## ☕ Apoyo
+
+Si DoomForge AI te ahorra tics, puedes [invitarme un café](https://buymeacoffee.com/punkito).
 
 ## 📜 Licencia
 

@@ -3,8 +3,13 @@ node_modules/
 __pycache__/
 *.pyc
 .env
+.env.*
+!.env.example
 *.key
 *keys*.txt
+*key*.txt
+*secret*.txt
+ChistesDePapa.txt
 
 # Proprietary IWADs (never commit commercial WADs)
 assets/doom.wad
@@ -27,3 +32,5 @@ tas_test_run.lmp
 *.log
 .DS_Store
 Thumbs.db
+
+scratch/

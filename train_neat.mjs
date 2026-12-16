@@ -5,7 +5,9 @@ import { execFileSync } from 'child_process';
 import { TASHost, SPEEDRUN_CATEGORIES, sanitizeTasTicCmd, TAS_MACROS } from './tas_host.mjs';
 import { Population, NeuralNetwork } from './neat_engine.mjs';
 import { exportLMP, BT_USE, BT_ATTACK } from './tas_doom2_runner.mjs';
-import { GeminiDecisionCoach } from './gemini_decision_coach.mjs';
+import { GeminiDecisionCoach, buildWindowBuckets, isPureSpeedCategory } from './gemini_decision_coach.mjs';
+import { extractSpeedCriticalWaypoints } from './wad_navigator.mjs';
+import { runShaverLNS, segmentDemoTrace } from './shaver_lns.mjs';
 
 /**
  * ==============================================================================
@@ -115,9 +117,24 @@ export function applyDecisionToHost(decision, host, population, stuckPoint) {
  * Multi-Stage PRNG-Aware Human-Seed TAS Shaver (Vanilla & Unrestricted Doom v1.9)
  */
 export function evolveDemoTrajectory(host, baseTics, options = {}) {
-    const tasMode = options.tasMode || host.tasMode || 'vanilla';
-    host.setTasMode(tasMode);
-    const maxBudgetIters = options.iterations || 60;
+    return runShaverLNS(host, baseTics, options);
+}
+
+/**
+ * Decision-Directed Shaver Orchestrator (`--coach=decision`):
+ * 1) Replays baseline demo once to extract trace & candidate anchor windows.
+ * 2) Pre-computes compact categorical buckets per window and evaluates them in parallel
+ *    via `gemini-decision-1` (Free Tier $0; confidence < 0.70 or offline falls back cleanly).
+ * 3) Feeds the resulting typed directives (`shave_priority`, `lock_prng_combat`,
+ *    `target_xdre_technique`, `search_radius`) into `evolveDemoTrajectory`.
+ */
+export async function evolveDemoTrajectoryWithCoach(host, baseTics, options = {}) {
+    const coachMode = String(options.coachMode || 'decision').toLowerCase();
+    if (coachMode === 'none' || coachMode === 'off' || coachMode === 'local') {
+        const res = evolveDemoTrajectory(host, baseTics, options);
+        return { ...res, coachReport: { enabled: false, mode: coachMode, totalCalls: 0, liveCalls: 0, inputTokens: 0, outputTokens: 0 } };
+    }
+
     const headerOverrides = options.headerOverrides || (host.demoHeader ? {
         skill: host.demoHeader.skill,
         episode: host.episode,
@@ -127,381 +144,73 @@ export function evolveDemoTrajectory(host, baseTics, options = {}) {
         preserveSpawnedMonsters: !host.demoHeader.nomonsters
     } : null);
 
-    let bestTics = baseTics.map(t => ({
-        forwardmove: t.forwardmove || 0,
-        sidemove: t.sidemove || 0,
-        angleturn: t.angleturn || 0,
-        buttons: t.buttons || 0
-    }));
-
-    // Reuse a single pre-allocated 64MB snapshot buffer (0 GC pressure on 8GB RAM hardware)
-    const heapByteLength = host.module.HEAPU8.length;
-    const checkpointBuf = new Uint8Array(heapByteLength);
-
-    // Baseline replay with full trace (gives exact prndIndex, speed, kills, secrets at every tic)
-    const baseRun = host.replayTicSequence(bestTics, {
+    const baseRun = host.replayTicSequence(baseTics, {
         recordTrace: true,
         headerOverrides,
         enforceTasMode: 'unrestricted'
     });
+    const trace = baseRun.trace || [];
+    const usableLen = (baseRun.exited && baseRun.exitTic) ? Math.min(baseTics.length, baseRun.exitTic) : baseTics.length;
 
-    const baselineKills = baseRun.stats.kills;
-    const baselineSecrets = baseRun.stats.secrets;
-    const startExit = baseRun.exitTic;
-
-    if (baseRun.exited && baseRun.exitTic < bestTics.length) {
-        bestTics = bestTics.slice(0, baseRun.exitTic);
-    }
-    let currentTrace = baseRun.trace ? baseRun.trace.slice(0, bestTics.length) : [];
-    const stageLog = { tailSaved: 0, spliceSaved: 0, polishSaved: 0 };
-
-    /**
-     * Fast prefix checkpointing: advances WASM to `prefixLen` tics and snapshots 64MB heap once.
-     */
-    function prepareCheckpointAt(tics, prefixLen) {
-        host.reset(true, headerOverrides);
-        for (let i = 0; i < prefixLen; i++) {
-            if ((tics[i].buttons & BT_ATTACK) !== 0) host.episodeViolations.firedAttack = true;
-            host.injectTicCmd(tics[i]);
-            host.runSingleTic();
-        }
-        checkpointBuf.set(host.module.HEAPU8);
-        return {
-            firedAttackBefore: host.episodeViolations.firedAttack,
-            illegalWeaponBefore: host.episodeViolations.illegalTysonWeapon,
-            prevButtons: prefixLen > 0 ? tics[prefixLen - 1].buttons : 0
-        };
-    }
-
-    /**
-     * Evaluates a suffix `suffixTics` starting from `checkpointBuf` in microseconds!
-     * Immediately aborts if total tics >= current `bestLen` (strictly seeks `< bestLen` tics!).
-     */
-    function evaluateSuffixFromCheckpoint(prefixTics, suffixTics, cpMeta, maxAllowedTotalTics) {
-        host.module.HEAPU8.set(checkpointBuf);
-        host.episodeViolations.firedAttack = cpMeta.firedAttackBefore;
-        host.episodeViolations.illegalTysonWeapon = cpMeta.illegalWeaponBefore;
-        const dv = host.dataView;
-        const prefixLen = prefixTics.length;
-        const limit = Math.min(suffixTics.length, maxAllowedTotalTics - prefixLen);
-
-        for (let j = 0; j < limit; j++) {
-            const cmd = suffixTics[j];
-            if ((cmd.buttons & BT_ATTACK) !== 0) host.episodeViolations.firedAttack = true;
-            host.injectTicCmd(cmd);
-            host.runSingleTic();
-
-            const hp = dv.getInt32(host.playerMobjPtr + 108, true);
-            if (hp <= 0) return null;
-
-            const gs = host.module._get_gamestate();
-            const curMap = host.module._get_gamemap();
-            if (gs === 1 || gs === 2 || curMap !== host.mapNum) {
-                const totalTics = prefixLen + j + 1;
-                const finalStats = host.getPlayerStats();
-                // Strict category compliance + preserve UV-Max/NM100S/Pacifist integrity
-                const fullCandidate = prefixTics.concat(suffixTics.slice(0, j + 1));
-                const check = host.validateCategoryCompliance({
-                    exited: true,
-                    stats: finalStats,
-                    tics: fullCandidate,
-                    tasMode: 'unrestricted', // Only mutated tics are sanitized to `tasMode`; original human prefix untouched
-                    baselineKills
-                });
-                if (!check.valid) return null;
-                // Extra guard for UV-Max / NM100S / Tyson: never lose kills or secrets achieved by baseline demo!
-                if (host.category.requireAllKills && finalStats.kills < Math.min(finalStats.totalKills, baselineKills)) {
-                    return null;
-                }
-                if (host.category.requireAllSecrets && finalStats.secrets < Math.min(finalStats.totalSecrets, baselineSecrets)) {
-                    return null;
-                }
-                return {
-                    exitTic: totalTics,
-                    tics: fullCandidate,
-                    stats: finalStats
-                };
+    // Upgrade active waypoints with speed-critical vertices (turns, door/switch BT_USE, N/E wallrun straights)
+    // fused with real WAD exit/door/key linedefs.
+    if (trace.length >= 6 && host.iwadPath) {
+        try {
+            const criticalWps = extractSpeedCriticalWaypoints(host.iwadPath, host.mapName || 'E1M1', trace.slice(0, usableLen), baseTics.slice(0, usableLen));
+            if (Array.isArray(criticalWps) && criticalWps.length >= 3 && typeof host.setWaypoints === 'function') {
+                host.setWaypoints(criticalWps);
             }
-        }
-        return null;
-    }
-
-    // =========================================================================
-    // STAGE 1: TAIL-FIRST / EXIT SWITCH SHAVER (PRNG-SAFE: NO FUTURE COMBAT)
-    // =========================================================================
-    if (bestTics.length >= 12 && startExit !== null) {
-        const tailWindows = [18, 28, 42, 58, 76].filter(w => w < bestTics.length - 2);
-        for (const win of tailWindows) {
-            const prefixLen = Math.max(1, bestTics.length - win);
-            const prefix = bestTics.slice(0, prefixLen);
-            const origSuffix = bestTics.slice(prefixLen);
-            const cpMeta = prepareCheckpointAt(bestTics, prefixLen);
-
-            // Build deterministic TAS tail candidates (clean rising-edge BT_USE + SR50/SR40 sprint + angle offsets + cut frames)
-            const tailCandidates = [];
-
-            // Variant A: Cut 1..5 hesitation/braking frames inside the tail while keeping clean rising-edge BT_USE near exit
-            for (let cutPos = 0; cutPos < Math.min(origSuffix.length - 3, 24); cutPos += 2) {
-                for (const cutLen of [1, 2, 3, 4]) {
-                    if (cutPos + cutLen >= origSuffix.length - 1) continue;
-                    const s = origSuffix.map(t => ({ ...t }));
-                    s.splice(cutPos, cutLen);
-                    let prevBtn = cpMeta.prevButtons;
-                    for (let k = Math.max(0, cutPos - 1); k < s.length; k++) {
-                        const nearEnd = k >= s.length - 12;
-                        let side = s[k].sidemove;
-                        let fwd = s[k].forwardmove >= 15 ? 50 : s[k].forwardmove;
-                        if (Math.abs(side) >= 24) side = side > 0 ? 50 : -50;
-                        let btn = s[k].buttons;
-                        if (nearEnd && (host.category.allowAttack || (btn & BT_ATTACK) === 0)) {
-                            btn = ((prevBtn & BT_USE) === 0) ? (btn | BT_USE) : (btn & ~BT_USE);
-                        }
-                        if (!host.category.allowAttack) btn &= ~BT_ATTACK;
-                        s[k] = sanitizeTasTicCmd({ forwardmove: fwd, sidemove: side, angleturn: s[k].angleturn, buttons: btn }, tasMode, prevBtn);
-                        prevBtn = s[k].buttons;
-                    }
-                    tailCandidates.push(s);
-                }
-            }
-
-            // Variant B: Full-throttle SR50 / SR40 sprint + micro-angle corrections (-3..+3 shorttic steps) + rising-edge USE
-            for (const angleStep of [0, -1, 1, -2, 2, -3, 3, -5, 5]) {
-                for (const strafeSide of [0, 50, -50]) {
-                    const s = origSuffix.map(t => ({ ...t }));
-                    let prevBtn = cpMeta.prevButtons;
-                    for (let k = 0; k < s.length; k++) {
-                        let fwd = s[k].forwardmove >= 0 ? 50 : s[k].forwardmove;
-                        let turn = s[k].angleturn + (k < 4 ? angleStep * 256 : 0);
-                        let side = strafeSide !== 0 && k >= 2 ? strafeSide : (Math.abs(s[k].sidemove) >= 24 ? (s[k].sidemove > 0 ? 50 : -50) : s[k].sidemove);
-                        let btn = s[k].buttons;
-                        if (k >= Math.max(0, s.length - 16)) {
-                            btn = ((prevBtn & BT_USE) === 0) ? (btn | BT_USE) : (btn & ~BT_USE);
-                        }
-                        if (!host.category.allowAttack) btn &= ~BT_ATTACK;
-                        s[k] = sanitizeTasTicCmd({ forwardmove: fwd, sidemove: side, angleturn: turn, buttons: btn }, tasMode, prevBtn);
-                        prevBtn = s[k].buttons;
-                    }
-                    tailCandidates.push(s);
-                }
-            }
-
-            let improvedInWindow = false;
-            for (const candSuffix of tailCandidates) {
-                const res = evaluateSuffixFromCheckpoint(prefix, candSuffix, cpMeta, bestTics.length - 1);
-                if (res && res.exitTic < bestTics.length) {
-                    const delta = bestTics.length - res.exitTic;
-                    stageLog.tailSaved += delta;
-                    bestTics = res.tics;
-                    improvedInWindow = true;
-                }
-            }
-            if (improvedInWindow) {
-                const refreshed = host.replayTicSequence(bestTics, { recordTrace: true, headerOverrides });
-                if (refreshed.exited) currentTrace = refreshed.trace;
-            }
+        } catch {
+            // Keep existing host waypoints on any WAD parse edge case
         }
     }
 
-    // =========================================================================
-    // STAGE 2: BACKWARD WINDOWED SPLICE + STATE RE-SYNC (MOMENTUM & DOOR DROPS)
-    // =========================================================================
-    if (bestTics.length >= 20 && startExit !== null) {
-        // Detect candidate anchor tics from tail to head where momentum drops, player waits at door,
-        // or player runs straight/diagonally without full SR50 while no PRNG combat fire occurs in window.
-        const candidateAnchors = [];
-        for (let idx = bestTics.length - 16; idx >= 2; idx -= 4) {
-            const tr = currentTrace[idx];
-            const cmd = bestTics[idx];
-            if (!tr || !cmd) continue;
-            const prevPrnd = idx > 0 && currentTrace[idx - 1] ? currentTrace[idx - 1].prndIndex : tr.prndIndex;
-            const prndQuiet = tr.prndIndex === prevPrnd;
-            const subOptimalMove = (tr.speed < 14.5) || (Math.abs(cmd.sidemove) < 50 && cmd.forwardmove >= 25) || ((cmd.buttons & BT_USE) !== 0);
-            if (subOptimalMove) {
-                candidateAnchors.push({
-                    idx,
-                    priority: (prndQuiet ? 100 : 30) + (20 - Math.min(20, tr.speed))
-                });
-            }
-        }
+    const segments = segmentDemoTrace(trace.slice(0, usableLen), baseTics.slice(0, usableLen), host.category?.key || 'uv_speed');
+    const rankedSegs = [...segments].sort((a, b) => b.potential - a.potential).slice(0, 10);
 
-        // Sort anchors favoring PRNG-quiet / low-momentum windows from tail toward head
-        candidateAnchors.sort((a, b) => (b.priority - a.priority) || (b.idx - a.idx));
-        const maxWindowsToProbe = Math.min(candidateAnchors.length, Math.max(12, Math.floor(maxBudgetIters * 0.45)));
+    const coach = options.coach instanceof GeminiDecisionCoach
+        ? options.coach
+        : new GeminiDecisionCoach({ enabled: true });
 
-        for (let w = 0; w < maxWindowsToProbe; w++) {
-            const anchor = candidateAnchors[w].idx;
-            if (anchor >= bestTics.length - 8) continue;
-
-            const prefix = bestTics.slice(0, anchor);
-            const origSuffix = bestTics.slice(anchor);
-            const cpMeta = prepareCheckpointAt(bestTics, anchor);
-            const windowMutations = [];
-
-            // 2A. Localized Cut-Splice (1..3 frames removed) + immediate angle compensation so downstream trajectory re-converges!
-            for (const cutCount of [1, 2, 3]) {
-                if (origSuffix.length <= cutCount + 6) continue;
-                let removedTurnSum = 0;
-                let removedUseBits = 0;
-                for (let c = 0; c < cutCount; c++) {
-                    removedTurnSum += (origSuffix[c].angleturn || 0);
-                    removedUseBits |= ((origSuffix[c].buttons || 0) & BT_USE);
-                }
-
-                // Compensate lost rotation across the next 1..2 frames so the marine faces the exact downstream corridor!
-                for (const boostMode of ['preserve_turn', 'sr50_burst', 'use_edge']) {
-                    const s = origSuffix.slice(cutCount).map(t => ({ ...t }));
-                    s[0].angleturn = Math.max(-32768, Math.min(32767, (s[0].angleturn || 0) + removedTurnSum));
-                    if (removedUseBits) {
-                        s[0].buttons = ((cpMeta.prevButtons & BT_USE) === 0) ? (s[0].buttons | BT_USE) : (s[0].buttons & ~BT_USE);
-                        if (s.length > 1 && (s[0].buttons & BT_USE) === 0) s[1].buttons |= BT_USE;
-                    }
-
-                    let prevBtn = cpMeta.prevButtons;
-                    const patchSpan = Math.min(s.length, 10);
-                    for (let k = 0; k < patchSpan; k++) {
-                        let fwd = s[k].forwardmove;
-                        let side = s[k].sidemove;
-                        let turn = s[k].angleturn;
-                        let btn = s[k].buttons;
-
-                        if (boostMode === 'sr50_burst' && k >= 1) {
-                            if (fwd >= 20) fwd = 50;
-                            if (Math.abs(side) >= 18) side = side > 0 ? 50 : -50;
-                        } else if (boostMode === 'use_edge' && k < 4) {
-                            if (fwd >= 15) fwd = 50;
-                            btn = ((prevBtn & BT_USE) === 0) ? (btn | BT_USE) : (btn & ~BT_USE);
-                        }
-                        if (!host.category.allowAttack) btn &= ~BT_ATTACK;
-                        s[k] = sanitizeTasTicCmd({ forwardmove: fwd, sidemove: side, angleturn: turn, buttons: btn }, tasMode, prevBtn);
-                        prevBtn = s[k].buttons;
-                    }
-                    windowMutations.push(s);
-                }
-            }
-
-            // 2B. Localized SR50 Straightaway / Wallrun N-E / Glide32 Injection without shifting frame indices
-            //     (arrives at final switch earlier so exit triggers before the original end!)
-            for (const tactic of ['sr50_clean', 'wallrun_left', 'wallrun_right']) {
-                const s = origSuffix.map(t => ({ ...t }));
-                let prevBtn = cpMeta.prevButtons;
-                const span = Math.min(s.length, 14);
-                for (let k = 0; k < span; k++) {
-                    let fwd = s[k].forwardmove >= 20 ? 50 : s[k].forwardmove;
-                    let turn = s[k].angleturn;
-                    let side = s[k].sidemove;
-                    if (tactic === 'sr50_clean') {
-                        if (turn === 0 && Math.abs(side) >= 15) side = side > 0 ? 50 : -50;
-                        else if (Math.abs(side) >= 20) side = side > 0 ? 50 : -50;
-                    } else if (tactic === 'wallrun_left' && turn === 0 && fwd === 50) {
-                        side = -50;
-                    } else if (tactic === 'wallrun_right' && turn === 0 && fwd === 50) {
-                        side = 50;
-                    }
-                    let btn = s[k].buttons;
-                    if (!host.category.allowAttack) btn &= ~BT_ATTACK;
-                    s[k] = sanitizeTasTicCmd({ forwardmove: fwd, sidemove: side, angleturn: turn, buttons: btn }, tasMode, prevBtn);
-                    prevBtn = s[k].buttons;
-                }
-                // Ensure rising-edge BT_USE pulses in the last 14 tics so early arrival hits the exit switch immediately!
-                let tailPrev = s.length > 15 ? s[s.length - 16].buttons : prevBtn;
-                for (let k = Math.max(span, s.length - 15); k < s.length; k++) {
-                    let btn = ((tailPrev & BT_USE) === 0) ? (s[k].buttons | BT_USE) : (s[k].buttons & ~BT_USE);
-                    if (!host.category.allowAttack) btn &= ~BT_ATTACK;
-                    s[k] = sanitizeTasTicCmd({ ...s[k], buttons: btn }, tasMode, tailPrev);
-                    tailPrev = s[k].buttons;
-                }
-                windowMutations.push(s);
-            }
-
-            let improvedHere = false;
-            for (const mutSuffix of windowMutations) {
-                const res = evaluateSuffixFromCheckpoint(prefix, mutSuffix, cpMeta, bestTics.length - 1);
-                if (res && res.exitTic < bestTics.length) {
-                    stageLog.spliceSaved += (bestTics.length - res.exitTic);
-                    bestTics = res.tics;
-                    improvedHere = true;
-                }
-            }
-
-            if (improvedHere) {
-                const refreshed = host.replayTicSequence(bestTics, { recordTrace: true, headerOverrides });
-                if (refreshed.exited) currentTrace = refreshed.trace;
-            }
-        }
-    }
-
-    // =========================================================================
-    // STAGE 3: FINE BACKWARD POLISH (1-TIC GREEDY PRUNING NEAR DOORS & EXIT)
-    // =========================================================================
-    if (bestTics.length >= 16 && startExit !== null) {
-        const scanFloor = Math.max(2, bestTics.length - Math.min(bestTics.length - 2, 110));
-        for (let pos = bestTics.length - 3; pos >= scanFloor; pos -= 3) {
-            if (pos >= bestTics.length - 1) continue;
-            const prefix = bestTics.slice(0, pos);
-            const origSuffix = bestTics.slice(pos);
-            if (origSuffix.length < 3) continue;
-
-            const cpMeta = prepareCheckpointAt(bestTics, pos);
-            const dropped = origSuffix[0];
-            const s = origSuffix.slice(1).map(t => ({ ...t }));
-            s[0] = sanitizeTasTicCmd({
-                forwardmove: Math.max(s[0].forwardmove, dropped.forwardmove),
-                sidemove: Math.abs(s[0].sidemove) >= Math.abs(dropped.sidemove) ? s[0].sidemove : dropped.sidemove,
-                angleturn: Math.max(-32768, Math.min(32767, (s[0].angleturn || 0) + (dropped.angleturn || 0))),
-                buttons: s[0].buttons | (dropped.buttons & BT_USE)
-            }, tasMode, cpMeta.prevButtons);
-
-            if ((cpMeta.prevButtons & BT_USE) !== 0 && (s[0].buttons & BT_USE) !== 0 && s.length > 1) {
-                s[0].buttons &= ~BT_USE;
-                s[1].buttons |= BT_USE;
-            }
-
-            const res = evaluateSuffixFromCheckpoint(prefix, s, cpMeta, bestTics.length - 1);
-            if (res && res.exitTic < bestTics.length) {
-                stageLog.polishSaved += (bestTics.length - res.exitTic);
-                bestTics = res.tics;
-            }
-        }
-    }
-
-    // Final deterministic verification pass + rich telemetry extraction
-    const finalReplay = host.replayTicSequence(bestTics, {
-        recordTrace: true,
-        headerOverrides
+    const triage = await coach.triageSegmentsBatch(rankedSegs, {
+        map: host.mapName || 'E1M1',
+        category: host.category?.key || 'uv_speed',
+        maxSegments: 10
     });
 
-    const finalExitTics = finalReplay.exited ? finalReplay.exitTic : startExit;
-    if (!finalReplay.exited && startExit !== null) {
-        // Safety net: never regress below valid baseline
-        bestTics = baseTics.slice(0, startExit);
+    const shaved = runShaverLNS(host, baseTics, {
+        ...options,
+        coachDirectives: triage.directives
+    });
+
+    const sb = shaved.stageBreakdown || {};
+    console.log(
+        `📊 [LNS Shaver] Probados=${sb.candidatesTested || 0} | Rechazados=${sb.rejectedDesyncOrInvariant || 0} | ` +
+        `PRNG-Relajado=${sb.acceptedPrngRelaxed || 0} | Triage=${triage.source} (${triage.inputTokens || 0} in / 0 out)`
+    );
+    if (sb.opSaved) {
+        console.log(`   Operadores netos (tics): ${JSON.stringify(sb.opSaved)}`);
     }
 
-    const telemetry = (finalReplay.trace || []).map(tr => ({
-        tic: tr.tic,
-        x: +tr.x.toFixed(2),
-        y: +tr.y.toFixed(2),
-        angleDeg: tr.angleDeg,
-        speed: tr.speed,
-        prndIndex: tr.prndIndex,
-        forwardmove: tr.forwardmove,
-        sidemove: tr.sidemove,
-        angleturn: tr.angleturn,
-        buttons: tr.buttons,
-        wp: host.waypoints.length - 1,
-        kills: tr.kills,
-        secrets: tr.secrets
-    }));
-
     return {
-        tasMode,
-        startExitTics: startExit,
-        finalExitTics,
-        savedTics: (startExit && finalExitTics) ? (startExit - finalExitTics) : 0,
-        stageBreakdown: stageLog,
-        compliance: finalReplay.compliance,
-        stats: finalReplay.stats,
-        tics: bestTics,
-        telemetry
+        ...shaved,
+        coachReport: {
+            enabled: true,
+            mode: coachMode,
+            source: triage.source,
+            evaluatedWindows: rankedSegs.length,
+            totalCalls: coach.totalCalls,
+            liveCalls: coach.liveCalls,
+            fallbackCalls: coach.fallbackCalls,
+            inputTokens: triage.inputTokens || coach.totalInputTokens,
+            outputTokens: 0,
+            prngLockedCount: 0,
+            skippedCount: 0,
+            activeKeyWaypoints: Array.isArray(host.waypoints) ? host.waypoints.length : 0,
+            opSaved: sb.opSaved || {},
+            candidatesTested: sb.candidatesTested || 0,
+            rejectedDesyncOrInvariant: sb.rejectedDesyncOrInvariant || 0
+        }
     };
 }
 
@@ -580,8 +289,9 @@ export async function runTraining(customOpts = {}) {
     let bestStats = { kills: 0, items: 0, secrets: 0, totalKills: 0, totalSecrets: 0 };
     let humanNote = customOpts.humanNote || '';
 
-    // Phase A: NEAT Neuroevolution
-    if (mode === 'neat' || mode === 'hybrid') {
+    // Phase A: NEAT Neuroevolution (supports `residual` guided-seed mode)
+    const isResidualSeed = mode === 'residual' && demoBaseline && Array.isArray(demoBaseline.tics) && demoBaseline.tics.length > 0;
+    if (mode === 'neat' || mode === 'hybrid' || mode === 'residual') {
         const population = new Population(POPULATION_SIZE, INPUT_COUNT, OUTPUT_COUNT, { smartSeed: true });
 
         for (let gen = 1; gen <= GENERATIONS; gen++) {
@@ -610,6 +320,8 @@ export async function runTraining(customOpts = {}) {
                 let obs = host.reset();
                 let totalReward = 0;
                 let stuckCounter = 0;
+                let lastWpIdx = 0;
+                let lastWpProgressTick = 0;
                 let anchorX = host.prevPos.x;
                 let anchorY = host.prevPos.y;
                 let lastInfo = null;
@@ -617,13 +329,35 @@ export async function runTraining(customOpts = {}) {
                 let ticksRun = 0;
 
                 for (let t = 0; t < MAX_TICKS; t++) {
-                    const actions = net.activate(obs);
+                    let actions = net.activate(obs);
+                    if (isResidualSeed && t < demoBaseline.tics.length) {
+                        const bc = demoBaseline.tics[t];
+                        const bFwd = (bc.forwardmove || 0) / 50.0;
+                        const bSide = (bc.sidemove || 0) / 50.0;
+                        const bTurn = (bc.angleturn || 0) / 2048.0;
+                        actions = [
+                            Math.max(-1, Math.min(1, bFwd + (actions[0] * 0.25))),
+                            Math.max(-1, Math.min(1, bSide + (actions[1] * 0.35))),
+                            Math.max(-1, Math.min(1, bTurn + ((bc.buttons === 0 ? actions[2] : 0) * 0.15))),
+                            (bc.buttons & BT_USE) ? 1.0 : -1.0,
+                            (bc.buttons & BT_ATTACK) ? 1.0 : -1.0
+                        ];
+                    }
                     const stepResult = host.step(actions, false);
                     obs = stepResult.observation;
                     totalReward += stepResult.reward;
                     lastInfo = stepResult.info;
                     speedSum += lastInfo.speed;
                     ticksRun++;
+
+                    if ((lastInfo.waypointIndex || 0) > lastWpIdx) {
+                        lastWpIdx = lastInfo.waypointIndex;
+                        lastWpProgressTick = t;
+                    } else if (t - lastWpProgressTick >= 90) {
+                        totalReward -= 60.0;
+                        lastInfo.reason = 'stagnation_90t';
+                        break;
+                    }
 
                     const moved = Math.hypot(lastInfo.x - anchorX, lastInfo.y - anchorY);
                     if (moved < 20.0) {
@@ -645,12 +379,16 @@ export async function runTraining(customOpts = {}) {
                     }
                 }
 
+                let finalFitness;
                 if (lastInfo && lastInfo.reason === 'exit_reached') {
                     genExitsCount++;
                     if (lastInfo.tick < fastestExitTicks) fastestExitTicks = lastInfo.tick;
+                    // Dominant lexicographic jump: completing the map always beats any partial waypoint farming
+                    finalFitness = 1_000_000 - (lastInfo.tick * 100) + Math.min(50_000, Math.max(0, totalReward));
+                } else {
+                    // Partial waypoint runs capped strictly below 50,000 so reward hacking never outscores an exit
+                    finalFitness = Math.min(49_999, Math.max(0.01, totalReward + 400.0));
                 }
-
-                const finalFitness = Math.max(0.01, totalReward + 400.0);
                 genome.fitness = finalFitness;
                 genFitnessSum += finalFitness;
 
@@ -754,7 +492,7 @@ export async function runTraining(customOpts = {}) {
     }
 
     // Phase B: Multi-Stage PRNG-Aware Human-Seed Shaver
-    const canShaveDemo = (mode === 'evolve_demo' || (mode === 'hybrid' && (!demoBaseline || demoBaseline.exitTic <= fastestExitTicks))) && demoBaseline && demoBaseline.tics.length > 0;
+    const canShaveDemo = (mode === 'evolve_demo' || mode === 'residual' || (mode === 'hybrid' && (!demoBaseline || demoBaseline.exitTic <= fastestExitTicks))) && demoBaseline && demoBaseline.tics.length > 0;
     const canShaveNeat = !canShaveDemo && globalBestTicCmds && fastestExitTicks < Infinity;
 
     if (canShaveDemo || canShaveNeat) {
