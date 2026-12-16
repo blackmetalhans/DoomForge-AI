@@ -17,7 +17,7 @@
     "episode1": "node episode1_doom1_runner.mjs --episode=1 --category=uv_speed --seed=human",
     "campaign": "node episode1_doom1_runner.mjs",
     "test": "node test_suite_all.mjs && node test_undo_redo.mjs && node test_shaver_v2.mjs",
-    "test:ci": "node test_suite_all.mjs --ci && node test_undo_redo.mjs",
+    "test:ci": "node test_suite_all.mjs --ci",
     "start": "node doomforge.mjs"
   },
   "keywords": [
