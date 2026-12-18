@@ -9,7 +9,7 @@
 ![Doom](https://img.shields.io/badge/Doom-Vanilla%20v1.9-red)
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/punkito)
 
-> **The Next-Generation Deterministic Vanilla Doom v1.9 TAS Studio, XDRE-Killer Tic Workbench, Live Manual Takeover & Neuroevolution Engine (`0` pip dependencies, a single optional npm package for the AI coach · `$0.00` runtime cost).**
+> **Motor determinista de Speedrunning Real & TAS sobre memoria lineal WASM (`byte[0] == 109`) — compatible con TODOS los WADs clásicos de Chocolate Doom v1.9 (`Doom`, `Doom II`, `Final Doom`, `SIGIL`, `Scythe`, `Alien Vendetta`, `HR`, `BTSX` y cualquier megawad Vanilla). Cero visión artificial, cero humo, `$0.00` de costo.**
 
 **[🇪🇸 Leer documentación en Español](./README-es.md)**
 

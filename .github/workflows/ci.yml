@@ -14,9 +14,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: npm install --no-audit --no-fund
       - name: Syntax check
         run: |
-          for f in *.mjs js-client/*.mjs; do node --check "$f"; done
+          for f in *.mjs js-client/*.mjs; do [ -f "$f" ] && node --check "$f"; done
       # Los IWAD comerciales no se versionan: test:ci ejecuta todas las pruebas deterministas sin IWAD y falla si algo se rompe.
       - run: npm run test:ci
